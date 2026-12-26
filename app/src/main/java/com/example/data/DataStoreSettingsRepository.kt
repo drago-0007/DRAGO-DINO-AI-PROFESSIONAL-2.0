@@ -2,11 +2,13 @@ package com.example.data
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.SessionSettings
@@ -38,18 +40,14 @@ class DataStoreSettingsRepository(
     ): Result<SessionSettings> = runCatching {
         val current = settings.first()
         val (validated, _) = transform(current).validated()
-        dataStore.edit { prefs ->
-            write(prefs, validated)
-        }
+        dataStore.edit { prefs -> write(prefs, validated) }
         validated
     }
 
     override suspend fun resetSettingsPreservingOnboarding(): Result<SessionSettings> = runCatching {
         val current = settings.first()
         val reset = SessionSettings(onboardingCompleted = current.onboardingCompleted)
-        dataStore.edit { prefs ->
-            write(prefs, reset)
-        }
+        dataStore.edit { prefs -> write(prefs, reset) }
         reset
     }
 
@@ -60,21 +58,25 @@ class DataStoreSettingsRepository(
             forceManualAssist = prefs[KEY_FORCE_MANUAL] ?: false,
             minActionCooldownMs = prefs[KEY_MIN_COOLDOWN_MS] ?: SessionSettings.DEFAULT_COOLDOWN_MS,
             soundEnabled = prefs[KEY_SOUND_ENABLED] ?: true,
+            soundVolume = prefs[KEY_SOUND_VOLUME] ?: SessionSettings.DEFAULT_SOUND_VOLUME,
             hapticsEnabled = prefs[KEY_HAPTICS_ENABLED] ?: true,
-            reducedMotion = prefs[KEY_REDUCED_MOTION] ?: false,
+            darkTheme = prefs[KEY_DARK_THEME] ?: true,
+            showDiagnostics = prefs[KEY_SHOW_DIAGNOSTICS] ?: false,
             onboardingCompleted = prefs[KEY_ONBOARDING_COMPLETED] ?: false,
         )
         return raw.validated().first
     }
 
-    private fun write(prefs: androidx.datastore.preferences.core.MutablePreferences, s: SessionSettings) {
+    private fun write(prefs: MutablePreferences, s: SessionSettings) {
         prefs[KEY_SENSITIVITY] = s.detectionSensitivity
         prefs[KEY_AUTO_RESTART] = s.autoRestartEnabled
         prefs[KEY_FORCE_MANUAL] = s.forceManualAssist
         prefs[KEY_MIN_COOLDOWN_MS] = s.minActionCooldownMs
         prefs[KEY_SOUND_ENABLED] = s.soundEnabled
+        prefs[KEY_SOUND_VOLUME] = s.soundVolume
         prefs[KEY_HAPTICS_ENABLED] = s.hapticsEnabled
-        prefs[KEY_REDUCED_MOTION] = s.reducedMotion
+        prefs[KEY_DARK_THEME] = s.darkTheme
+        prefs[KEY_SHOW_DIAGNOSTICS] = s.showDiagnostics
         prefs[KEY_ONBOARDING_COMPLETED] = s.onboardingCompleted
     }
 
@@ -84,8 +86,10 @@ class DataStoreSettingsRepository(
         private val KEY_FORCE_MANUAL = booleanPreferencesKey("force_manual_assist")
         private val KEY_MIN_COOLDOWN_MS = longPreferencesKey("min_action_cooldown_ms")
         private val KEY_SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
+        private val KEY_SOUND_VOLUME = intPreferencesKey("sound_volume")
         private val KEY_HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
-        private val KEY_REDUCED_MOTION = booleanPreferencesKey("reduced_motion")
+        private val KEY_DARK_THEME = booleanPreferencesKey("dark_theme")
+        private val KEY_SHOW_DIAGNOSTICS = booleanPreferencesKey("show_diagnostics")
         private val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
     }
 }

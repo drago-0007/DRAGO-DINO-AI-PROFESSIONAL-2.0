@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,43 +17,62 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccessibilityNew
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.example.R
+import com.example.domain.ControlMode
 import com.example.domain.ControlSnapshot
+import com.example.domain.DinoAction
+import com.example.domain.EngineState
 import com.example.domain.PermissionSnapshot
 import com.example.ui.theme.LocalDragoSemanticColors
 import com.example.ui.theme.LocalDragoSpacing
+import kotlin.math.roundToInt
 
+/**
+ * Simplified unified Home screen:
+ * - Branding & live status pill
+ * - Error recovery banner (only when needed)
+ * - State-valid session controls (Start OR Pause/Resume + Stop + Emergency Stop)
+ * - Live Calibration & Detection status (when active)
+ * - Smart Setup Checker checklist
+ * - Optional Diagnostics panel (only when enabled in Settings)
+ */
 @Composable
 fun HomeScreen(
     snapshot: ControlSnapshot,
     permissions: PermissionSnapshot,
-    onOpenControl: () -> Unit,
+    showDiagnostics: Boolean,
+    onRequestStartSession: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onStop: () -> Unit,
     onEmergencyStop: () -> Unit,
     onOpenChrome: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
@@ -66,6 +84,22 @@ fun HomeScreen(
     val spacing = LocalDragoSpacing.current
     val sem = LocalDragoSemanticColors.current
     val status = engineStatusVisual(snapshot.engineState, permissions.chromeInstalled)
+    var showConsentDialog by remember { mutableStateOf(false) }
+
+    val startEnabled = !snapshot.isSessionActive &&
+        permissions.chromeInstalled &&
+        permissions.androidApiSupported &&
+        permissions.supportedScreenLayout &&
+        snapshot.engineState != EngineState.ERROR
+
+    val canPause = snapshot.engineState in setOf(
+        EngineState.WAITING_FOR_CHROME,
+        EngineState.CALIBRATING,
+        EngineState.READY,
+        EngineState.RUNNING,
+        EngineState.GAME_OVER,
+    )
+    val canResume = snapshot.engineState == EngineState.PAUSED
 
     Column(
         modifier = modifier
@@ -77,9 +111,10 @@ fun HomeScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 640.dp),
+                .widthIn(max = 620.dp),
             verticalArrangement = Arrangement.spacedBy(spacing.md),
         ) {
+            // Branding + Live status pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -92,9 +127,13 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.onBackground,
                     )
                     Text(
-                        text = stringResource(R.string.app_subtitle),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = if (snapshot.controlMode == ControlMode.ASSISTED_GESTURE) {
+                            stringResource(R.string.control_mode_auto)
+                        } else {
+                            stringResource(R.string.control_mode_manual)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
                     )
                 }
                 StatusPill(
@@ -114,169 +153,268 @@ fun HomeScreen(
                 )
             }
 
-            val previewPainter = if (LocalInspectionMode.current) {
-                painterResource(R.drawable.img_lab_banner)
-            } else {
-                null
-            }
-            Surface(
-                shape = MaterialTheme.shapes.medium,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-            ) {
-                AsyncImage(
-                    model = R.drawable.img_lab_banner,
-                    contentDescription = stringResource(R.string.home_hero_cd),
-                    placeholder = previewPainter,
-                    error = previewPainter,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(2.2f),
-                )
-            }
-
-            // One clear primary action depending on live state
-            if (snapshot.isSessionActive) {
-                Button(
-                    onClick = onEmergencyStop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("home_primary_stop_button"),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = sem.danger,
-                        contentColor = MaterialTheme.colorScheme.onError,
-                    ),
-                ) {
-                    Icon(Icons.Outlined.Stop, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.home_primary_stop))
-                }
-            } else {
-                Button(
-                    onClick = onOpenControl,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("home_primary_action_button"),
-                ) {
-                    Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        stringResource(
-                            if (permissions.chromeInstalled) R.string.home_primary_open_control
-                            else R.string.home_primary_install_chrome,
-                        ),
-                    )
-                }
-            }
-
-            // Compact system readiness summary
-            LabCard {
-                SectionHeader(stringResource(R.string.home_summary_title))
-                ReadinessRow(
-                    icon = Icons.Outlined.OpenInBrowser,
-                    title = stringResource(R.string.home_perm_chrome),
-                    statusText = stringResource(
-                        if (permissions.chromeInstalled) R.string.home_state_installed else R.string.home_state_missing,
-                    ),
-                    positive = permissions.chromeInstalled,
-                    actionLabel = if (permissions.chromeInstalled) stringResource(R.string.home_open_chrome_button) else null,
-                    onAction = onOpenChrome,
-                    actionTag = "home_open_chrome_button",
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                ReadinessRow(
-                    icon = Icons.Outlined.AccessibilityNew,
-                    title = stringResource(R.string.home_perm_accessibility),
-                    statusText = stringResource(
-                        if (permissions.accessibilityEnabled) R.string.home_state_enabled else R.string.home_state_disabled,
-                    ),
-                    positive = permissions.accessibilityEnabled,
-                    actionLabel = if (!permissions.accessibilityEnabled) stringResource(R.string.home_enable_accessibility) else null,
-                    onAction = onOpenAccessibilitySettings,
-                    actionTag = "home_enable_accessibility_button",
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                ReadinessRow(
-                    icon = Icons.Outlined.ScreenShare,
-                    title = stringResource(R.string.home_perm_projection),
-                    statusText = stringResource(
-                        if (permissions.projectionActive) R.string.home_state_active else R.string.home_state_per_session,
-                    ),
-                    positive = permissions.projectionActive,
-                    actionLabel = null,
-                    onAction = {},
-                    actionTag = "",
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                ReadinessRow(
-                    icon = Icons.Outlined.Notifications,
-                    title = stringResource(R.string.home_perm_notifications),
-                    statusText = stringResource(
-                        if (permissions.notificationGranted) R.string.home_state_granted else R.string.home_state_optional_off,
-                    ),
-                    positive = permissions.notificationGranted,
-                    actionLabel = if (!permissions.notificationGranted) stringResource(R.string.home_allow_notifications) else null,
-                    onAction = onRequestNotificationPermission,
-                    actionTag = "home_allow_notifications_button",
-                )
-            }
-
-            // Chrome Dino launch guide
-            LabCard {
-                SectionHeader(stringResource(R.string.home_guide_title))
-                Text(
-                    text = stringResource(R.string.home_guide_step_1),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = stringResource(R.string.home_guide_step_2),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = stringResource(R.string.home_guide_step_3),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                if (permissions.chromeInstalled) {
-                    Spacer(Modifier.height(2.dp))
-                    OutlinedButton(
-                        onClick = onOpenChrome,
+            // State-valid controls only (no dead or duplicate buttons)
+            LabCard(borderColor = MaterialTheme.colorScheme.outline) {
+                if (!snapshot.isSessionActive) {
+                    Button(
+                        onClick = { showConsentDialog = true },
+                        enabled = startEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("guide_open_chrome_button"),
+                            .height(54.dp)
+                            .testTag("home_start_button"),
                     ) {
-                        Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.home_open_chrome_button))
+                        Text(
+                            text = stringResource(
+                                if (permissions.chromeInstalled) R.string.control_start
+                                else R.string.home_primary_install_chrome,
+                            ),
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    if (!permissions.accessibilityEnabled && permissions.chromeInstalled) {
+                        Text(
+                            text = stringResource(R.string.control_prereq_manual_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (permissions.chromeInstalled) {
+                        OutlinedButton(
+                            onClick = onOpenChrome,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("home_open_chrome_button"),
+                        ) {
+                            Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.home_open_chrome_button))
+                        }
+                    }
+                } else {
+                    Button(
+                        onClick = onEmergencyStop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .testTag("emergency_stop_button"),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = sem.danger,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        ),
+                    ) {
+                        Icon(Icons.Outlined.Stop, contentDescription = null, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.control_emergency_stop), fontWeight = FontWeight.Bold)
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                    ) {
+                        if (canResume) {
+                            Button(
+                                onClick = onResume,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("control_resume_button"),
+                            ) {
+                                Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.control_resume))
+                            }
+                        } else if (canPause) {
+                            OutlinedButton(
+                                onClick = onPause,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("control_pause_button"),
+                            ) {
+                                Icon(Icons.Outlined.Pause, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.control_pause))
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onStop,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("control_stop_button"),
+                        ) {
+                            Icon(Icons.Outlined.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.control_stop))
+                        }
+                    }
+                }
+
+                // Live Gameplay & Calibration Status
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                val det = snapshot.lastDetection
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.control_confidence_label),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = if (det != null) "${(det.confidence * 100f).roundToInt()}%" else "—",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (det?.gameDetected == true) sem.ready else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { (det?.confidence ?: 0f).coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp),
+                    color = if (det?.gameDetected == true) sem.ready else sem.info,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                )
+                Text(
+                    text = snapshot.lastEventMessage.ifBlank { stringResource(R.string.control_last_event_none) },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.testTag("home_last_event_text"),
+                )
+
+                if (snapshot.isSessionActive) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        MiniBadge("Dino", snapshot.calibration.dinoDetected)
+                        MiniBadge("Ground", snapshot.calibration.groundLineDetected)
+                        MiniBadge("Layout", snapshot.calibration.supportedLayout)
+                        MiniBadge("Ready", snapshot.calibration.isReady)
                     }
                 }
             }
 
-            Text(
-                text = stringResource(R.string.home_disclaimer),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(bottom = spacing.sm),
-            )
+            if (snapshot.manualCueAction != DinoAction.NONE) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = sem.infoContainer,
+                    border = BorderStroke(1.dp, sem.info),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Manual-Assist Cue: ${snapshot.manualCueAction.name}",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = sem.info,
+                        modifier = Modifier.padding(spacing.md),
+                    )
+                }
+            }
+
+            // Smart Setup Checker
+            LabCard {
+                SectionHeader("Smart Setup Checker")
+                SetupRow("Google Chrome (chrome://dino)", permissions.chromeInstalled, null, {})
+                SetupRow(
+                    "Accessibility gestures",
+                    permissions.accessibilityEnabled,
+                    if (!permissions.accessibilityEnabled) stringResource(R.string.home_enable_accessibility) else null,
+                    onOpenAccessibilitySettings,
+                )
+                SetupRow(
+                    "Session notifications",
+                    permissions.notificationGranted,
+                    if (!permissions.notificationGranted) stringResource(R.string.home_allow_notifications) else null,
+                    onRequestNotificationPermission,
+                )
+                SetupRow("Screen capture", permissions.projectionActive, null, {})
+                SetupRow("Android & layout compatible", permissions.androidApiSupported && permissions.supportedScreenLayout, null, {})
+            }
+
+            // Optional Diagnostics (hidden by default to keep UI uncluttered)
+            if (showDiagnostics) {
+                LabCard {
+                    SectionHeader("Diagnostics")
+                    val d = snapshot.diagnostics
+                    DiagRow("Processing latency", "${d.lastProcessingMs} ms (avg ${d.averageProcessingMs} ms)")
+                    DiagRow("Frames analyzed / dropped", "${snapshot.framesAnalyzed} / ${d.droppedFrames}")
+                    DiagRow("Gestures sent", snapshot.gesturesSent.toString())
+                    DiagRow("Capture active", if (d.captureActive) "Yes" else "No")
+                    DiagRow("Recent errors", d.recentErrorCodes.joinToString(", ").ifBlank { "None" })
+                    OutlinedButton(
+                        onClick = onCopyDiagnostics,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("copy_diagnostics_button"),
+                    ) {
+                        Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.control_copy_diagnostics))
+                    }
+                }
+            }
         }
+    }
+
+    if (showConsentDialog) {
+        AlertDialog(
+            onDismissRequest = { showConsentDialog = false },
+            title = { Text(stringResource(R.string.control_consent_title)) },
+            text = { Text(stringResource(R.string.control_consent_body)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showConsentDialog = false
+                        onRequestStartSession()
+                    },
+                    modifier = Modifier.testTag("consent_confirm_button"),
+                ) {
+                    Text(stringResource(R.string.control_consent_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showConsentDialog = false },
+                    modifier = Modifier.testTag("consent_cancel_button"),
+                ) {
+                    Text(stringResource(R.string.control_consent_cancel))
+                }
+            },
+        )
     }
 }
 
 @Composable
-private fun ReadinessRow(
-    icon: ImageVector,
-    title: String,
-    statusText: String,
-    positive: Boolean,
+private fun MiniBadge(label: String, ok: Boolean) {
+    val sem = LocalDragoSemanticColors.current
+    val color = if (ok) sem.ready else sem.neutral
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Icon(
+            imageVector = if (ok) Icons.Outlined.CheckCircle else Icons.Outlined.WarningAmber,
+            contentDescription = null,
+            tint = color,
+            modifier = Modifier.size(13.dp),
+        )
+        Text(text = label, style = MaterialTheme.typography.labelSmall, color = color)
+    }
+}
+
+@Composable
+private fun SetupRow(
+    label: String,
+    ok: Boolean,
     actionLabel: String?,
     onAction: () -> Unit,
-    actionTag: String,
 ) {
     val sem = LocalDragoSemanticColors.current
     Row(
@@ -287,45 +425,35 @@ private fun ReadinessRow(
         Row(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
-                imageVector = icon,
+                imageVector = if (ok) Icons.Outlined.CheckCircle else Icons.Outlined.WarningAmber,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp),
+                tint = if (ok) sem.ready else sem.warning,
+                modifier = Modifier.size(18.dp),
             )
-            Column {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = if (positive) Icons.Outlined.CheckCircle else Icons.Outlined.WarningAmber,
-                        contentDescription = null,
-                        tint = if (positive) sem.ready else sem.warning,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (positive) sem.ready else sem.warning,
-                    )
-                }
-            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
         }
         if (actionLabel != null) {
-            TextButton(
-                onClick = onAction,
-                modifier = Modifier.testTag(actionTag),
-            ) {
+            TextButton(onClick = onAction) {
                 Text(actionLabel)
             }
         }
+    }
+}
+
+@Composable
+private fun DiagRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(text = label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(text = value, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
     }
 }

@@ -14,17 +14,20 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Minimal, user-enabled AccessibilityService strictly scoped to:
- * 1. Observing TYPE_WINDOW_STATE_CHANGED package name for Chrome browsers.
- * 2. Dispatching user-authorized jump/duck/restart gestures during active Dino sessions.
+ * 1. Observing TYPE_WINDOW_STATE_CHANGED package name to detect entering OR leaving Chrome.
+ * 2. Dispatching user-authorized adaptive gestures strictly when Chrome is foreground
+ *    and session authorization is active.
  *
  * Window content reading (canRetrieveWindowContent) is explicitly disabled.
  */
 class DinoAccessibilityService : AccessibilityService(), GameController {
 
     private val gestureInFlight = AtomicBoolean(false)
+    private val gestureGeneration = AtomicInteger(0)
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -35,6 +38,8 @@ class DinoAccessibilityService : AccessibilityService(), GameController {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
+        // Ignore transient system UI overlays (volume/status bar pull) and IME keyboards
+        if (pkg in IGNORED_TRANSIENT_PACKAGES) return
         _activePackageName.value = pkg
         _isChromeForeground.value = pkg in CHROME_PACKAGES
     }
@@ -63,83 +68,110 @@ class DinoAccessibilityService : AccessibilityService(), GameController {
         }
     }
 
-    override fun isReadyForGestures(): Boolean = _isConnected.value
+    override fun isReadyForGestures(): Boolean = _isConnected.value && _isChromeForeground.value
 
-    override fun performJump(onResult: (Boolean) -> Unit) {
-        if (!gestureInFlight.compareAndSet(false, true)) {
+    override fun performJump(
+        normalizedX: Float,
+        normalizedY: Float,
+        onResult: (Boolean) -> Unit,
+    ) {
+        if (!canDispatchNow()) {
             onResult(false)
             return
         }
         val (w, h) = currentScreenBounds()
-        val tapX = w * 0.50f
-        val tapY = h * 0.56f
+        val tapX = w * normalizedX.coerceIn(0.15f, 0.85f)
+        val tapY = h * normalizedY.coerceIn(0.25f, 0.82f)
         val path = Path().apply { moveTo(tapX, tapY) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 48L)
         dispatchSingleGesture(stroke, onResult)
     }
 
-    override fun performDuck(durationMs: Long, onResult: (Boolean) -> Unit) {
-        if (!gestureInFlight.compareAndSet(false, true)) {
+    override fun performDuck(
+        normalizedX: Float,
+        normalizedStartY: Float,
+        normalizedEndY: Float,
+        durationMs: Long,
+        onResult: (Boolean) -> Unit,
+    ) {
+        if (!canDispatchNow()) {
             onResult(false)
             return
         }
         val (w, h) = currentScreenBounds()
-        val x = w * 0.50f
-        val startY = h * 0.48f
-        val endY = h * 0.72f
+        val x = w * normalizedX.coerceIn(0.15f, 0.85f)
+        val startY = h * normalizedStartY.coerceIn(0.28f, 0.72f)
+        val endY = h * normalizedEndY.coerceIn((startY / h) + 0.10f, 0.86f)
         val path = Path().apply {
             moveTo(x, startY)
             lineTo(x, endY)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(140L, 420L))
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(150L, 420L))
         dispatchSingleGesture(stroke, onResult)
     }
 
-    override fun performRestartTap(onResult: (Boolean) -> Unit) {
-        if (!gestureInFlight.compareAndSet(false, true)) {
+    override fun performRestartTap(
+        normalizedX: Float,
+        normalizedY: Float,
+        onResult: (Boolean) -> Unit,
+    ) {
+        if (!canDispatchNow()) {
             onResult(false)
             return
         }
         val (w, h) = currentScreenBounds()
-        val tapX = w * 0.50f
-        val tapY = h * 0.46f
+        val tapX = w * normalizedX.coerceIn(0.20f, 0.80f)
+        val tapY = h * normalizedY.coerceIn(0.22f, 0.78f)
         val path = Path().apply { moveTo(tapX, tapY) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 55L)
         dispatchSingleGesture(stroke, onResult)
     }
 
     override fun cancelPendingGestures() {
+        gestureGeneration.incrementAndGet()
         gestureInFlight.set(false)
+    }
+
+    private fun canDispatchNow(): Boolean {
+        if (!_isConnected.value || !_isChromeForeground.value) return false
+        return gestureInFlight.compareAndSet(false, true)
     }
 
     private fun dispatchSingleGesture(
         stroke: GestureDescription.StrokeDescription,
         onResult: (Boolean) -> Unit,
     ) {
+        val gen = gestureGeneration.get()
         runCatching {
             val gesture = GestureDescription.Builder().addStroke(stroke).build()
             val accepted = dispatchGesture(
                 gesture,
                 object : GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription?) {
-                        gestureInFlight.set(false)
-                        onResult(true)
+                        if (gestureGeneration.get() == gen) {
+                            gestureInFlight.set(false)
+                            onResult(true)
+                        }
                     }
 
                     override fun onCancelled(gestureDescription: GestureDescription?) {
-                        gestureInFlight.set(false)
-                        onResult(false)
+                        if (gestureGeneration.get() == gen) {
+                            gestureInFlight.set(false)
+                            onResult(false)
+                        }
                     }
                 },
                 null,
             )
-            if (!accepted) {
+            if (!accepted && gestureGeneration.get() == gen) {
                 gestureInFlight.set(false)
                 onResult(false)
             }
         }.onFailure {
-            gestureInFlight.set(false)
-            onResult(false)
+            if (gestureGeneration.get() == gen) {
+                gestureInFlight.set(false)
+                onResult(false)
+            }
         }
     }
 
@@ -166,6 +198,11 @@ class DinoAccessibilityService : AccessibilityService(), GameController {
             "org.chromium.chrome",
         )
 
+        private val IGNORED_TRANSIENT_PACKAGES: Set<String> = setOf(
+            "com.android.systemui",
+            "com.google.android.inputmethod.latin",
+        )
+
         @Volatile
         private var instanceRef: WeakReference<DinoAccessibilityService>? = null
 
@@ -181,7 +218,6 @@ class DinoAccessibilityService : AccessibilityService(), GameController {
         fun currentController(): GameController? = instanceRef?.get()
 
         fun markAppEnteredForeground() {
-            // When user returns to DRAGO DINO AI, Chrome is no longer in foreground.
             _isChromeForeground.value = false
         }
     }

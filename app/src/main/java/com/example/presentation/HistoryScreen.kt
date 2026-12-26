@@ -72,7 +72,7 @@ fun HistoryScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 640.dp),
+                .widthIn(max = 620.dp),
             verticalArrangement = Arrangement.spacedBy(spacing.md),
         ) {
             Row(
@@ -98,11 +98,7 @@ fun HistoryScreen(
                         modifier = Modifier.testTag("history_clear_button"),
                         colors = ButtonDefaults.textButtonColors(contentColor = sem.danger),
                     ) {
-                        Icon(
-                            Icons.Outlined.DeleteOutline,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(stringResource(R.string.history_clear))
                     }
@@ -111,10 +107,7 @@ fun HistoryScreen(
 
             when (state) {
                 is HistoryUiState.Loading -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center,
-                    ) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator()
                     }
                 }
@@ -151,10 +144,7 @@ fun HistoryScreen(
                 }
                 is HistoryUiState.Success -> {
                     if (state.sessions.isEmpty()) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(spacing.md),
@@ -162,16 +152,14 @@ fun HistoryScreen(
                             ) {
                                 val previewPainter = if (LocalInspectionMode.current) {
                                     painterResource(R.drawable.img_empty_sessions)
-                                } else {
-                                    null
-                                }
+                                } else null
                                 AsyncImage(
                                     model = R.drawable.img_empty_sessions,
                                     contentDescription = stringResource(R.string.history_empty_cd),
                                     placeholder = previewPainter,
                                     error = previewPainter,
                                     contentScale = ContentScale.Fit,
-                                    modifier = Modifier.size(136.dp),
+                                    modifier = Modifier.size(124.dp),
                                 )
                                 Text(
                                     text = stringResource(R.string.history_empty_title),
@@ -229,6 +217,7 @@ fun HistoryScreen(
 
 @Composable
 private fun SessionHistoryCard(record: SessionRecord) {
+    val sem = LocalDragoSemanticColors.current
     val dateFormat = remember { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT) }
     val dateText = remember(record.startedAtEpochMs) { dateFormat.format(Date(record.startedAtEpochMs)) }
     val durationText = remember(record.durationMs) { formatDuration(record.durationMs) }
@@ -279,9 +268,16 @@ private fun SessionHistoryCard(record: SessionRecord) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                text = "Avg ${(record.averageConfidence * 100f).roundToInt()}% • ${record.framesAnalyzed}f",
+                text = "Avg ${(record.averageConfidence * 100f).roundToInt()}% • ${record.framesAnalyzed}f • ${record.gesturesSent}g",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (!record.errorCode.isNullOrBlank()) {
+            Text(
+                text = stringResource(R.string.error_code_prefix, record.errorCode),
+                style = MaterialTheme.typography.labelSmall,
+                color = sem.danger,
             )
         }
     }

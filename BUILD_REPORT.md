@@ -1,7 +1,7 @@
-# DRAGO DINO AI — Build & Verification Report
+# DRAGO DINO AI PROFESSIONAL 2.0 — Build & Verification Report
 
 ## Environment Discovery
-- **Workspace root**: `/app/applet`
+- **Workspace root**: `/app/applet` (**not** a Git repository; GitHub remote `drago-0007/DRAGO-DINO-AI-PROFESSIONAL-2.0` is unreachable from this container)
 - **JDK**: OpenJDK `21.0.13.1` (Temurin LTS)
 - **ANDROID_SDK_ROOT**: `/opt/android/sdk`
 - **Installed SDK Platforms**: `android-36`, `android-36.1`, `android-37.0`
@@ -15,32 +15,33 @@
 - **ADB / Emulator / Physical Device**: Not available inside the cloud build container
 
 ## Verification Level
-**Artifact Verified** (build compiled, unit & Robolectric tests passed, APK ZIP/signature/manifest/SHA-256 verified).
-Emulator installation and physical **Infinix X6857B (Android 16 / API 36)** installation are **NOT RUN**.
+**Artifact Verified (Debug Build + Unit/Robolectric Tests + Lint 0 Errors + DEMON CASTLE Branding Verified + APK Integrity/Signature/Manifest/SHA-256)**.
+Emulator installation and **PHYSICAL DEVICE TESTING: NOT TESTED** (Infinix X6857B, Android 16 / API 36).
 
 ## Test & Check Results
 | Check | Command / Tool | Result | Notes |
 | --- | --- | --- | --- |
-| Debug Build (`assembleDebug`) | `compile_applet` | **PASS** | Compiled cleanly after fixing missing `dp` import in `AboutScreen.kt`. |
-| Unit & Robolectric Tests (API 36) | `./gradlew :app:testDebugUnitTest --console=plain` | **PASS** | All 19 tests passed (state machine, 25x cycle regression, decision safety gates, CV screen rejection, light/dark theme detection, settings clamping, diagnostic sanitization, offline manifest check, Room persistence + corrupt-enum recovery + NaN write sanitization). |
+| Debug Build (`assembleDebug`) | `compile_applet` | **PASS** | Compiled cleanly with zero errors after replacing dinosaur logo with **DEMON CASTLE** branding. |
+| Release Build (`assembleRelease`) | Keystore check | **BLOCKED** | Owner-supplied `my-upload-key.jks`, `STORE_PASSWORD`, and `KEY_PASSWORD` are not configured in this build environment; no fake signing credentials were invented. |
+| Unit & Robolectric Tests (API 36) | `./gradlew :app:testDebugUnitTest --console=plain` | **PASS** | **22/22 passed**, 0 failed, 0 errors, 0 skipped (`ChromeDinoVisionDetectorTest`: 5, `DecisionPolicyTest`: 8, `DinoSessionCoordinatorTest`: 1, `EngineStateMachineTest`: 4, `ExampleRobolectricTest`: 2, `SessionSettingsAndErrorTest`: 2). |
+| Android Lint (`lintDebug`) | `./gradlew :app:lintDebug --console=plain` | **PASS** | **0 errors, 114 warnings** (remaining warnings are dependency update notices, unused legacy string/color resources, and icon density/shape hints). |
+| Old Branding Asset Audit | `grep` + `unzip -l app-debug.apk` | **PASS** | Zero references to `ic_dino_ai_logo` or `img_lab_banner` in source or packaged APK. |
 | APK ZIP Integrity | `unzip -t app/build/outputs/apk/debug/app-debug.apk` | **PASS** | No errors detected in compressed data. |
 | APK Signature Check | `apksigner verify --verbose` | **PASS** | Verified (APK Signature Scheme v2: true, 1 debug signer). |
-| Manifest Permission Audit | `aapt2 dump badging` | **PASS** | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PROJECTION`, `POST_NOTIFICATIONS`, `VIBRATE` only. **No `INTERNET` permission.** |
-| Android Lint | Not executed | **NOT RUN** | Skipped in favor of faster compile + JVM/Robolectric verification in this turn; run `./gradlew :app:lintDebug` locally before store release. |
-| Connected / Instrumented UI Tests | N/A | **NOT RUN** | No emulator or ADB available in build container. |
-| Real-Device Test (Infinix X6857B / Android 16) | N/A | **NOT RUN** | Requires physical device installation and Chrome `chrome://dino` manual validation. |
+| Manifest Permission Audit | `aapt2 dump badging` | **PASS** | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PROJECTION`, `POST_NOTIFICATIONS`, `VIBRATE`, `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` only. **No `INTERNET` permission.** |
+| Connected / Instrumented UI Tests | N/A | **NOT TESTED** | No emulator or ADB available in build container. |
+| Physical Device Test (Infinix X6857B / Android 16) | N/A | **NOT TESTED** | Requires physical device installation and live `chrome://dino` validation. |
 
 ## Debug APK Artifact Details
 - **Path**: `app/build/outputs/apk/debug/app-debug.apk`
+- **Build Type**: Debug (debug keystore only; release keystore not supplied)
 - **Size**: `22M`
 - **Package / Version**: `com.drago.dinoai` — `versionName='1.0'`, `versionCode='1'`
-- **SHA-256**: `547453db925dc623c1f9ec993e464b68034e62a1578d6b8ce46b00b92c7fe1e9`
-- **DEX files**: `classes.dex` .. `classes11.dex` present
-- **Native Libraries**: AndroidX only (`libandroidx.graphics.path.so`, `libdatastore_shared_counter.so`) for `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`
+- **SHA-256**: `d0e584aeaf7a1762818d6c3fd64c226bd48fbd8b0adda4ced8ed36a8913ffbdc`
+- **Icon Resources Verified**: `ic_demon_castle_logo.png`, `ic_demon_castle_monochrome.xml`, `ic_launcher_background.xml` (`#0D1215`), `ic_launcher_foreground.xml` (`66dp` safe zone), `img_demon_castle_banner.jpg`, `mipmap-anydpi-v26/ic_launcher*.xml`, and all 5 density `ic_launcher.png` / circular `ic_launcher_round.png`.
 
 ## Known Caveats & Next Steps
-- **Template SDK & Namespace**: `compileSdk/targetSdk` remain at `37` and `namespace` remains `com.example` to keep the AI Studio build template compatible while installing under `applicationId = "com.drago.dinoai"`.
-- **Transitive Coil Resource**: `coil-compose` (used only for local `R.drawable.*` images) transitively includes `okhttp3/internal/publicsuffix/publicsuffixes.gz`, though `INTERNET` permission is omitted and zero network requests are made.
-- **Google Services Plugin Warning**: `googleServices.missing.passthrough=true` logs a benign warning because Firebase / `google-services.json` is intentionally unused in this offline-first app.
-- **On-Device Calibration Required**: Verify `ChromeDinoVisionDetector` thresholds and `DinoAccessibilityService` gesture placement on your Infinix X6857B against live `chrome://dino` frames in both portrait and landscape and light/dark themes.
+- **No Git Repository**: `/app/applet` contains no `.git` directory or remote; `.github/workflows/android-build.yml` was added so GitHub Actions will test, lint, build debug APK, and conditionally build signed release APK once pushed with owner secrets.
+- **Template Metadata & SDK**: `compileSdk/targetSdk` remain `37`, `namespace` remains `com.example`, and `MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API` stays in `metadata.json` per AI Studio platform policy — zero Gemini or network code and zero `INTERNET` permission exist in the APK.
+- **On-Device Calibration Required**: Verify `ChromeDinoVisionDetector` thresholds, notification icon rendering, and `DinoAccessibilityService` gesture placement on Infinix X6857B (Android 16) against live `chrome://dino` frames.
 - **Release Signing**: No release keystore was provided; this artifact is a **debug** APK signed with the debug certificate only.

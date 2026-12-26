@@ -82,12 +82,12 @@
     <string name="home_guide_title">How to Launch Original Chrome Dino</string>
     <string name="home_guide_step_1">1. Open Google Chrome separately on your phone.</string>
     <string name="home_guide_step_2">2. Visit chrome://dino in the address bar (or disconnect network on any page).</string>
-    <string name="home_guide_step_3">3. Return here, go to Control, and tap Start to authorize screen capture.</string>
+    <string name="home_guide_step_3">3. Return here and tap Start on Home to authorize screen capture.</string>
     <string name="home_open_chrome_button">Open Chrome</string>
     <string name="home_enable_accessibility">Enable</string>
     <string name="home_allow_notifications">Allow</string>
     <string name="home_disclaimer">Honest note: No app can guarantee zero errors across every phone or Chrome update. If Chrome blocks gestures or detection confidence is low, automation pauses safely and manual-assist mode remains available.</string>
-    <string name="home_hero_cd">Illustration of an offline computer vision calibration frame scanning a geometric dinosaur horizon</string>
+    <string name="home_hero_cd">Minimal dark gothic DEMON CASTLE emblem against a charcoal horizon</string>
     <string name="home_chrome_launch_failed">Could not open Chrome automatically. Please open it from your launcher.</string>
 
     <!-- Control Screen -->

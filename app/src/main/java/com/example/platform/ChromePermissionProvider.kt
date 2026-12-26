@@ -9,6 +9,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.text.TextUtils
+import android.util.DisplayMetrics
+import android.view.WindowManager
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.domain.PermissionSnapshot
@@ -22,6 +24,7 @@ class ChromePermissionProvider(
         val chromePkg = findInstalledChromePackage()
         val accessibilityOn = isAccessibilityServiceEnabled() || DinoAccessibilityService.isConnected.value
         val notifGranted = isNotificationPermissionGranted()
+        val supportedLayout = isSupportedScreenLayout()
         return PermissionSnapshot(
             chromeInstalled = chromePkg != null,
             chromePackageName = chromePkg,
@@ -29,7 +32,26 @@ class ChromePermissionProvider(
             notificationGranted = notifGranted,
             projectionActive = projectionActive,
             chromeInForeground = DinoAccessibilityService.isChromeForeground.value,
+            serviceAvailable = true,
+            androidApiSupported = true,
+            supportedScreenLayout = supportedLayout,
         )
+    }
+
+    private fun isSupportedScreenLayout(): Boolean {
+        val wm = context.getSystemService(WindowManager::class.java) ?: return true
+        val (w, h) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val b = wm.currentWindowMetrics.bounds
+            b.width() to b.height()
+        } else {
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay?.getRealMetrics(dm)
+            dm.widthPixels to dm.heightPixels
+        }
+        if (w < 320 || h < 320) return false
+        val aspect = w.toFloat() / h.toFloat()
+        return aspect in 0.35f..3.2f
     }
 
     fun findInstalledChromePackage(): String? {

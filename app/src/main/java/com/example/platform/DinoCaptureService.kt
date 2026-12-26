@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -28,17 +29,24 @@ import com.example.R
 import com.example.domain.EngineState
 import com.example.domain.ErrorCode
 import com.example.vision.RgbaToGrayscaleConverter
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Foreground service managing user-authorized MediaProjection frame capture in memory.
- *
- * Guarantees:
- * - Zero disk or network frame persistence.
- * - Android 14/15/16 compliant startForeground(type=mediaProjection) before projection retrieval.
- * - Registers MediaProjection.Callback to handle system revocation cleanly.
- * - Bounds frame processing rate and drops stale frames instead of queueing.
- * - Releases all graphics/projection resources on every exit path.
+ * Hardened Android 14–16 MediaProjection foreground service:
+ * - startForegroundSafe() returns Boolean; capture NEVER starts if foreground promotion fails.
+ * - Guards against duplicate ACTION_START initialization.
+ * - Skips RGBA conversion completely when session is paused/idle/stopped.
+ * - Adapts VirtualDisplay dimensions cleanly on orientation changes.
+ * - Syncs persistent notification with real coordinator EngineState.
+ * - Releases all resources on every exit path.
  */
 class DinoCaptureService : Service() {
 
@@ -48,8 +56,14 @@ class DinoCaptureService : Service() {
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
     private val converter = RgbaToGrayscaleConverter()
-    private val isProcessing = AtomicBoolean(false)
+    private val isConverting = AtomicBoolean(false)
+    private val startingInProgress = AtomicBoolean(false)
     private var lastProcessedMs = 0L
+    private var lastWidth = 0
+    private var lastHeight = 0
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var notificationObserverJob: Job? = null
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -64,12 +78,17 @@ class DinoCaptureService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         createNotificationChannel()
+        observeCoordinatorForNotification()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
+                if (mediaProjection != null || !startingInProgress.compareAndSet(false, true)) {
+                    return START_NOT_STICKY
+                }
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Int.MIN_VALUE)
                 val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
@@ -78,24 +97,33 @@ class DinoCaptureService : Service() {
                     intent.getParcelableExtra(EXTRA_RESULT_DATA)
                 }
                 if (resultCode == Int.MIN_VALUE || resultData == null) {
+                    startingInProgress.set(false)
                     appCoordinator()?.onCaptureError(ErrorCode.PERMISSION_DENIED, "Missing projection consent token")
                     stopSelfCleanly()
                     return START_NOT_STICKY
                 }
-                startForegroundSafe(EngineState.CALIBRATING)
+                // Issue 1 fix: only start capture AFTER foreground promotion explicitly succeeds.
+                if (!startForegroundSafe(EngineState.CALIBRATING)) {
+                    startingInProgress.set(false)
+                    appCoordinator()?.onCaptureError(
+                        ErrorCode.UNSUPPORTED_ANDROID,
+                        "Foreground mediaProjection promotion rejected by Android",
+                    )
+                    stopSelfCleanly()
+                    return START_NOT_STICKY
+                }
                 beginCapture(resultCode, resultData)
+                startingInProgress.set(false)
             }
             ACTION_PAUSE -> {
                 appCoordinator()?.pauseSession("Paused from notification")
-                updateNotification(EngineState.PAUSED)
             }
             ACTION_RESUME -> {
                 appCoordinator()?.resumeSession()
-                updateNotification(EngineState.CALIBRATING)
             }
             ACTION_STOP -> {
                 releaseCaptureResources()
-                appCoordinator()?.stopSession(reasonMessage = "Stopped via Emergency Stop")
+                appCoordinator()?.emergencyStop("Stopped via Emergency Stop")
                 stopSelfCleanly()
             }
             else -> {
@@ -105,11 +133,21 @@ class DinoCaptureService : Service() {
         return START_NOT_STICKY
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (mediaProjection != null) {
+            val (w, h, dpi) = computeCaptureDimensions()
+            if (w != lastWidth || h != lastHeight) {
+                recreateSurface(w, h, dpi)
+            }
+        }
+    }
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level >= TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_COMPLETE) {
             releaseCaptureResources()
-            appCoordinator()?.onCaptureError(ErrorCode.LOW_MEMORY, "System requested low-memory release")
+            appCoordinator()?.onCaptureError(ErrorCode.LOW_MEMORY, "Low memory release triggered")
             stopSelfCleanly()
         }
     }
@@ -117,18 +155,22 @@ class DinoCaptureService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
         releaseCaptureResources()
-        appCoordinator()?.stopSession(reasonMessage = "App task closed — capture stopped safely")
+        appCoordinator()?.emergencyStop("App closed — capture stopped safely")
         stopSelfCleanly()
     }
 
     override fun onDestroy() {
+        isRunning = false
+        notificationObserverJob?.cancel()
+        serviceScope.cancel()
         releaseCaptureResources()
         super.onDestroy()
     }
 
-    private fun startForegroundSafe(state: EngineState) {
+    /** Returns true ONLY when Android accepts the foreground mediaProjection promotion. */
+    private fun startForegroundSafe(state: EngineState): Boolean {
         val notification = buildNotification(state)
-        runCatching {
+        return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     NOTIFICATION_ID,
@@ -138,10 +180,7 @@ class DinoCaptureService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
-        }.onFailure {
-            appCoordinator()?.onCaptureError(ErrorCode.UNSUPPORTED_ANDROID, "Foreground mediaProjection start rejected")
-            stopSelfCleanly()
-        }
+        }.isSuccess
     }
 
     private fun beginCapture(resultCode: Int, data: Intent) {
@@ -161,12 +200,11 @@ class DinoCaptureService : Service() {
             mediaProjection = projection
 
             val (capW, capH, densityDpi) = computeCaptureDimensions()
+            lastWidth = capW
+            lastHeight = capH
             val reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
             imageReader = reader
-
-            reader.setOnImageAvailableListener({ r ->
-                handleIncomingImage(r)
-            }, handler)
+            reader.setOnImageAvailableListener(::handleIncomingImage, handler)
 
             virtualDisplay = projection.createVirtualDisplay(
                 "DragoDinoLocalCapture",
@@ -190,13 +228,34 @@ class DinoCaptureService : Service() {
         }
     }
 
+    private fun recreateSurface(capW: Int, capH: Int, densityDpi: Int) {
+        val handler = captureHandler ?: return
+        val vd = virtualDisplay ?: return
+        runCatching {
+            val oldReader = imageReader
+            val newReader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
+            newReader.setOnImageAvailableListener(::handleIncomingImage, handler)
+            vd.resize(capW, capH, densityDpi)
+            vd.surface = newReader.surface
+            imageReader = newReader
+            lastWidth = capW
+            lastHeight = capH
+            oldReader?.setOnImageAvailableListener(null, null)
+            oldReader?.close()
+            converter.reset()
+        }
+    }
+
     private fun handleIncomingImage(reader: ImageReader) {
         val image = runCatching { reader.acquireLatestImage() }.getOrNull() ?: return
         try {
+            val coordinator = appCoordinator() ?: return
+            // Issue 2 fix: immediately drop frame before RGBA conversion when paused/inactive.
+            if (!coordinator.shouldAcceptFrames()) return
+
             val now = System.currentTimeMillis()
-            // Cap processing rate (~12 fps) to protect battery and prevent thermal throttling.
             if (now - lastProcessedMs < MIN_FRAME_INTERVAL_MS) return
-            if (!isProcessing.compareAndSet(false, true)) return
+            if (!isConverting.compareAndSet(false, true)) return
             lastProcessedMs = now
 
             try {
@@ -210,13 +269,29 @@ class DinoCaptureService : Service() {
                     timestampMs = now,
                 )
                 if (frame != null) {
-                    appCoordinator()?.onFrameCaptured(frame)
+                    coordinator.submitFrame(frame)
                 }
             } finally {
-                isProcessing.set(false)
+                isConverting.set(false)
             }
         } finally {
             runCatching { image.close() }
+        }
+    }
+
+    private fun observeCoordinatorForNotification() {
+        val coordinator = appCoordinator() ?: return
+        notificationObserverJob?.cancel()
+        notificationObserverJob = serviceScope.launch {
+            coordinator.snapshot
+                .map { it.engineState }
+                .distinctUntilChanged()
+                .collect { state ->
+                    if (state == EngineState.IDLE || state == EngineState.ERROR) {
+                        return@collect
+                    }
+                    updateNotification(state)
+                }
         }
     }
 
@@ -240,7 +315,6 @@ class DinoCaptureService : Service() {
             rawH = metrics.heightPixels.coerceAtLeast(320)
             dpi = metrics.densityDpi.coerceAtLeast(160)
         }
-        // Downscale virtual display surface to keep memory minimal and avoid unnecessary pixel copies.
         val maxEdge = 640f
         val scale = (maxEdge / maxOf(rawW, rawH).toFloat()).coerceAtMost(1f)
         val capW = ((rawW * scale).toInt() / 2 * 2).coerceAtLeast(160)
@@ -262,7 +336,9 @@ class DinoCaptureService : Service() {
         runCatching { captureThread?.quitSafely() }
         captureThread = null
         captureHandler = null
-        isProcessing.set(false)
+        converter.reset()
+        isConverting.set(false)
+        startingInProgress.set(false)
     }
 
     private fun stopSelfCleanly() {
@@ -318,7 +394,7 @@ class DinoCaptureService : Service() {
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_demon_castle_monochrome)
             .setContentTitle(getString(titleRes))
             .setContentText(getString(R.string.notification_body_local))
             .setOngoing(true)
@@ -357,6 +433,10 @@ class DinoCaptureService : Service() {
         const val ACTION_STOP = "com.drago.dinoai.action.STOP_CAPTURE"
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_DATA = "extra_result_data"
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
 
         private const val REQ_OPEN_APP = 10
         private const val REQ_TOGGLE = 11

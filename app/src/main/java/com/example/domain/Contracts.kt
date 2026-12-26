@@ -17,9 +17,23 @@ interface DinoDetector {
 
 interface GameController {
     fun isReadyForGestures(): Boolean
-    fun performJump(onResult: (Boolean) -> Unit = {})
-    fun performDuck(durationMs: Long = 260L, onResult: (Boolean) -> Unit = {})
-    fun performRestartTap(onResult: (Boolean) -> Unit = {})
+    fun performJump(
+        normalizedX: Float = 0.50f,
+        normalizedY: Float = 0.56f,
+        onResult: (Boolean) -> Unit = {},
+    )
+    fun performDuck(
+        normalizedX: Float = 0.50f,
+        normalizedStartY: Float = 0.48f,
+        normalizedEndY: Float = 0.72f,
+        durationMs: Long = 260L,
+        onResult: (Boolean) -> Unit = {},
+    )
+    fun performRestartTap(
+        normalizedX: Float,
+        normalizedY: Float,
+        onResult: (Boolean) -> Unit = {},
+    )
     fun cancelPendingGestures()
 }
 

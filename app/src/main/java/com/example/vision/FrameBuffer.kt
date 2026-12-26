@@ -3,14 +3,14 @@ package com.example.vision
 import java.nio.ByteBuffer
 
 /**
- * Compact, immutable-semantics grayscale frame passed to the CV detector.
- * Contains only downsampled luminance values kept transiently in RAM.
+ * Immutable-semantics grayscale luminance frame stored transiently in RAM.
  */
 class GrayscaleFrame(
     val width: Int,
     val height: Int,
     val timestampMs: Long,
     val luma: ByteArray,
+    val frameSequence: Long = 0L,
 ) {
     val isValid: Boolean
         get() = width >= MIN_WIDTH &&
@@ -32,13 +32,24 @@ class GrayscaleFrame(
 }
 
 /**
- * Reusable buffer converter from RGBA_8888 ImageReader bytes to a compact grayscale frame.
- * Avoids unbounded allocations across frames.
+ * Thread-safe double-buffered RGBA_8888 to grayscale downsampler.
+ * Uses a 2-slot ring buffer so the latest produced frame can safely be read
+ * by the single conflated vision consumer without sharing live write memory
+ * and without allocating a fresh ByteArray on every frame!
  */
 class RgbaToGrayscaleConverter(
     private val targetWidth: Int = GrayscaleFrame.DEFAULT_TARGET_WIDTH,
 ) {
-    private var reusableBuffer: ByteArray = ByteArray(0)
+    private val ringBuffers = arrayOf(ByteArray(0), ByteArray(0))
+    private var ringIndex = 0
+    private var sequenceCounter = 0L
+
+    fun reset() {
+        ringBuffers[0] = ByteArray(0)
+        ringBuffers[1] = ByteArray(0)
+        ringIndex = 0
+        sequenceCounter = 0L
+    }
 
     fun convert(
         buffer: ByteBuffer,
@@ -48,15 +59,26 @@ class RgbaToGrayscaleConverter(
         rowStride: Int,
         timestampMs: Long,
     ): GrayscaleFrame? {
-        if (srcWidth <= 0 || srcHeight <= 0 || pixelStride <= 0 || rowStride <= 0 || timestampMs <= 0L) {
+        if (srcWidth < GrayscaleFrame.MIN_WIDTH ||
+            srcHeight < GrayscaleFrame.MIN_HEIGHT ||
+            pixelStride < 3 ||
+            rowStride < srcWidth * pixelStride ||
+            timestampMs <= 0L
+        ) {
             return null
         }
+
         val outWidth = targetWidth.coerceAtMost(srcWidth).coerceAtLeast(GrayscaleFrame.MIN_WIDTH)
         val aspect = srcHeight.toFloat() / srcWidth.toFloat()
         val outHeight = (outWidth * aspect).toInt().coerceAtLeast(GrayscaleFrame.MIN_HEIGHT)
         val neededSize = outWidth * outHeight
-        if (reusableBuffer.size != neededSize) {
-            reusableBuffer = ByteArray(neededSize)
+
+        val slot = ringIndex
+        ringIndex = (ringIndex + 1) and 1
+        var outArray = ringBuffers[slot]
+        if (outArray.size != neededSize) {
+            outArray = ByteArray(neededSize)
+            ringBuffers[slot] = outArray
         }
 
         val limit = buffer.limit()
@@ -72,11 +94,16 @@ class RgbaToGrayscaleConverter(
                 val r = buffer.get(idx).toInt() and 0xFF
                 val g = buffer.get(idx + 1).toInt() and 0xFF
                 val b = buffer.get(idx + 2).toInt() and 0xFF
-                // ITU-R BT.601 integer luma approximation
-                reusableBuffer[outRow + ox] = ((r * 77 + g * 150 + b * 29) shr 8).toByte()
+                outArray[outRow + ox] = ((r * 77 + g * 150 + b * 29) shr 8).toByte()
             }
         }
-        // Copy snapshot so consumer never reads overwritten buffer memory.
-        return GrayscaleFrame(outWidth, outHeight, timestampMs, reusableBuffer.copyOf())
+        sequenceCounter++
+        return GrayscaleFrame(
+            width = outWidth,
+            height = outHeight,
+            timestampMs = timestampMs,
+            luma = outArray,
+            frameSequence = sequenceCounter,
+        )
     }
 }

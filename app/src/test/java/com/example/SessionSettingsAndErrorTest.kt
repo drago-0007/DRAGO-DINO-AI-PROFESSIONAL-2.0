@@ -13,15 +13,17 @@ import org.junit.Test
 class SessionSettingsAndErrorTest {
 
     @Test
-    fun `settings validate and clamp invalid values safely`() {
+    fun `settings validate and clamp invalid values safely including volume`() {
         val bad = SessionSettings(
             detectionSensitivity = Float.NaN,
             minActionCooldownMs = 10L,
+            soundVolume = 250,
         )
         val (clamped, corrected) = bad.validated()
         assertTrue(corrected)
         assertEquals(SessionSettings.DEFAULT_SENSITIVITY, clamped.detectionSensitivity)
         assertEquals(SessionSettings.MIN_COOLDOWN_MS, clamped.minActionCooldownMs)
+        assertEquals(100, clamped.soundVolume)
 
         val valid = SessionSettings()
         val (_, wasCorrected) = valid.validated()

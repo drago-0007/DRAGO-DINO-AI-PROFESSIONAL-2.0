@@ -23,7 +23,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36]) // Pinned to API 36 for Robolectric 4.16.1 compatibility and Android 16 target parity
+@Config(sdk = [36])
 class ExampleRobolectricTest {
 
     @Test
@@ -42,29 +42,29 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `room session repository persists clears and recovers invalid enums`() = runTest {
+    fun `room session repository persists errorCode clears and recovers invalid rows`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, SessionDatabase::class.java)
+            .addMigrations(SessionDatabase.MIGRATION_1_2)
             .allowMainThreadQueries()
             .build()
         try {
             val repo = RoomSessionRepository(db.sessionDao())
-            // Verify write-side guard sanitizes NaN before hitting SQLite NOT NULL REAL column
             repo.recordSession(
                 SessionRecord(
                     startedAtEpochMs = 10_000L,
                     endedAtEpochMs = 25_000L,
                     durationMs = 15_000L,
-                    outcome = SessionOutcome.STOPPED_BY_USER,
+                    outcome = SessionOutcome.ERROR,
                     controlMode = ControlMode.MANUAL_ASSIST,
                     verifiedScore = null,
                     averageConfidence = Float.NaN,
                     framesAnalyzed = 48,
                     gesturesSent = 0,
+                    errorCode = "DD-E008",
                 ),
             ).getOrThrow()
 
-            // Simulate corrupted enum / out-of-range numeric values stored directly in SQLite
             db.sessionDao().insert(
                 SessionEntity(
                     startedAtEpochMs = 30_000L,
@@ -76,6 +76,7 @@ class ExampleRobolectricTest {
                     averageConfidence = -0.8f,
                     framesAnalyzed = -1,
                     gesturesSent = 0,
+                    errorCode = null,
                 ),
             )
 
@@ -90,6 +91,7 @@ class ExampleRobolectricTest {
 
             val sanitizedWrite = items.last()
             assertEquals(0f, sanitizedWrite.averageConfidence)
+            assertEquals("DD-E008", sanitizedWrite.errorCode)
 
             repo.clearAllSessions().getOrThrow()
             assertTrue(repo.observeSessions().first().getOrThrow().isEmpty())

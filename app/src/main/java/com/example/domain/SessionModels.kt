@@ -33,13 +33,25 @@ enum class DinoAction {
     RESTART_TAP,
 }
 
+enum class ObstacleType {
+    CACTUS,
+    BIRD,
+    UNKNOWN_OBSTACLE,
+}
+
 enum class DetectionStatusTag {
     UNKNOWN,
     GAME_CANDIDATE,
     GAME_ACTIVE,
     GAME_OVER,
     REJECTED_SCREEN,
+    UNSUPPORTED_LAYOUT,
     STALE_FRAME,
+}
+
+enum class ThemeMode {
+    DARK,
+    LIGHT,
 }
 
 data class SessionSettings(
@@ -48,13 +60,12 @@ data class SessionSettings(
     val forceManualAssist: Boolean = false,
     val minActionCooldownMs: Long = DEFAULT_COOLDOWN_MS,
     val soundEnabled: Boolean = true,
+    val soundVolume: Int = DEFAULT_SOUND_VOLUME,
     val hapticsEnabled: Boolean = true,
-    val reducedMotion: Boolean = false,
+    val darkTheme: Boolean = true,
+    val showDiagnostics: Boolean = false,
     val onboardingCompleted: Boolean = false,
 ) {
-    /**
-     * Returns a safely clamped copy and a flag if any value required correction.
-     */
     fun validated(): Pair<SessionSettings, Boolean> {
         val clampedSensitivity = if (detectionSensitivity.isNaN() || detectionSensitivity.isInfinite()) {
             DEFAULT_SENSITIVITY
@@ -62,17 +73,17 @@ data class SessionSettings(
             detectionSensitivity.coerceIn(MIN_SENSITIVITY, MAX_SENSITIVITY)
         }
         val clampedCooldown = minActionCooldownMs.coerceIn(MIN_COOLDOWN_MS, MAX_COOLDOWN_MS)
-        val corrected = clampedSensitivity != detectionSensitivity || clampedCooldown != minActionCooldownMs
+        val clampedVolume = soundVolume.coerceIn(0, 100)
+        val corrected = clampedSensitivity != detectionSensitivity ||
+            clampedCooldown != minActionCooldownMs ||
+            clampedVolume != soundVolume
         return copy(
             detectionSensitivity = clampedSensitivity,
             minActionCooldownMs = clampedCooldown,
+            soundVolume = clampedVolume,
         ) to corrected
     }
 
-    /**
-     * Confidence threshold derived from user sensitivity.
-     * Higher sensitivity slightly lowers the threshold, bounded strictly to safe values.
-     */
     fun confidenceThreshold(): Float {
         val normalized = (detectionSensitivity.coerceIn(MIN_SENSITIVITY, MAX_SENSITIVITY) - MIN_SENSITIVITY) /
             (MAX_SENSITIVITY - MIN_SENSITIVITY)
@@ -86,6 +97,7 @@ data class SessionSettings(
         const val DEFAULT_COOLDOWN_MS = 320L
         const val MIN_COOLDOWN_MS = 180L
         const val MAX_COOLDOWN_MS = 900L
+        const val DEFAULT_SOUND_VOLUME = 45
     }
 }
 
@@ -96,11 +108,11 @@ data class SessionRecord(
     val durationMs: Long,
     val outcome: SessionOutcome,
     val controlMode: ControlMode,
-    // Score is null unless verified with high-confidence OCR/template detection.
     val verifiedScore: Int? = null,
     val averageConfidence: Float = 0f,
     val framesAnalyzed: Int = 0,
     val gesturesSent: Int = 0,
+    val errorCode: String? = null,
 )
 
 data class PermissionSnapshot(
@@ -110,9 +122,23 @@ data class PermissionSnapshot(
     val notificationGranted: Boolean = false,
     val projectionActive: Boolean = false,
     val chromeInForeground: Boolean = false,
+    val serviceAvailable: Boolean = true,
+    val androidApiSupported: Boolean = true,
+    val supportedScreenLayout: Boolean = true,
 ) {
     val canRunAssistedGestures: Boolean
-        get() = chromeInstalled && accessibilityEnabled
+        get() = chromeInstalled && accessibilityEnabled && serviceAvailable
+}
+
+data class CalibrationSummary(
+    val gameVisible: Boolean = false,
+    val dinoDetected: Boolean = false,
+    val groundLineDetected: Boolean = false,
+    val supportedLayout: Boolean = true,
+    val confidenceSufficient: Boolean = false,
+) {
+    val isReady: Boolean
+        get() = gameVisible && dinoDetected && groundLineDetected && supportedLayout && confidenceSufficient
 }
 
 data class ObstacleCandidate(
@@ -121,8 +147,13 @@ data class ObstacleCandidate(
     val normalizedTop: Float,
     val normalizedBottom: Float,
     val distanceFromDino: Float,
-    val isAerial: Boolean,
+    val type: ObstacleType,
+    val confidence: Float,
+    val aspectRatio: Float = 1f,
+    val fillDensity: Float = 0f,
+    val estimatedSpeedPerSec: Float = 0f,
 ) {
+    val isAerial: Boolean get() = type == ObstacleType.BIRD
     val widthFraction: Float get() = (normalizedRight - normalizedLeft).coerceAtLeast(0f)
     val heightFraction: Float get() = (normalizedBottom - normalizedTop).coerceAtLeast(0f)
 }
@@ -139,6 +170,11 @@ data class DetectionResult(
     val diagnosticReason: String,
     val statusTag: DetectionStatusTag,
     val dinoNormalizedX: Float? = null,
+    val gameOverConfidence: Float = 0f,
+    val restartButtonNormalizedX: Float? = null,
+    val restartButtonNormalizedY: Float? = null,
+    val frameWidth: Int = 0,
+    val frameHeight: Int = 0,
 ) {
     companion object {
         fun unknown(timestampMs: Long, reason: String): DetectionResult = DetectionResult(
@@ -156,10 +192,19 @@ data class DetectionResult(
     }
 }
 
+data class DiagnosticsMetrics(
+    val lastProcessingMs: Long = 0L,
+    val averageProcessingMs: Long = 0L,
+    val droppedFrames: Int = 0,
+    val captureActive: Boolean = false,
+    val recentErrorCodes: List<String> = emptyList(),
+)
+
 data class ControlSnapshot(
     val engineState: EngineState = EngineState.IDLE,
     val controlMode: ControlMode = ControlMode.MANUAL_ASSIST,
     val lastDetection: DetectionResult? = null,
+    val calibration: CalibrationSummary = CalibrationSummary(),
     val lastEventMessage: String = "",
     val activeError: AppError? = null,
     val sessionStartedAtMs: Long? = null,
@@ -169,7 +214,8 @@ data class ControlSnapshot(
     val lastActionTimestampMs: Long = 0L,
     val confidenceSum: Float = 0f,
     val confidenceSamples: Int = 0,
-    val manualJumpHintActive: Boolean = false,
+    val manualCueAction: DinoAction = DinoAction.NONE,
+    val diagnostics: DiagnosticsMetrics = DiagnosticsMetrics(),
 ) {
     val isSessionActive: Boolean
         get() = engineState in setOf(

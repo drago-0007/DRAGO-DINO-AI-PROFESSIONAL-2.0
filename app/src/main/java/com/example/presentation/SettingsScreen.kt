@@ -31,12 +31,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.domain.SessionSettings
 import com.example.ui.theme.LocalDragoSemanticColors
 import com.example.ui.theme.LocalDragoSpacing
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+
+private enum class SettingsInfoDialog { NONE, PRIVACY, HELP, ABOUT }
 
 @Composable
 fun SettingsScreen(
@@ -46,11 +50,12 @@ fun SettingsScreen(
     onForceManualAssistChange: (Boolean) -> Unit,
     onMinCooldownChange: (Long) -> Unit,
     onSoundChange: (Boolean) -> Unit,
+    onSoundVolumeChange: (Int) -> Unit,
     onHapticsChange: (Boolean) -> Unit,
-    onReducedMotionChange: (Boolean) -> Unit,
+    onDarkThemeChange: (Boolean) -> Unit,
+    onShowDiagnosticsChange: (Boolean) -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
-    onOpenNotificationSettings: () -> Unit,
-    onOpenAppInfo: () -> Unit,
+    onClearHistory: () -> Unit,
     onResetSettingsOnly: () -> Unit,
     onReplayOnboarding: () -> Unit,
     modifier: Modifier = Modifier,
@@ -58,6 +63,8 @@ fun SettingsScreen(
     val spacing = LocalDragoSpacing.current
     val sem = LocalDragoSemanticColors.current
     var showResetDialog by remember { mutableStateOf(false) }
+    var showClearHistoryDialog by remember { mutableStateOf(false) }
+    var infoDialog by remember { mutableStateOf(SettingsInfoDialog.NONE) }
 
     Column(
         modifier = modifier
@@ -69,7 +76,7 @@ fun SettingsScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 640.dp),
+                .widthIn(max = 620.dp),
             verticalArrangement = Arrangement.spacedBy(spacing.md),
         ) {
             Text(
@@ -79,65 +86,29 @@ fun SettingsScreen(
             )
 
             LabCard {
-                SectionHeader(stringResource(R.string.settings_section_detection))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.settings_sensitivity_label),
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    Text(
-                        text = String.format(Locale.US, "%.2f", settings.detectionSensitivity),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.secondary,
-                    )
-                }
+                SectionHeader("Automation & Safety")
+                SliderHeader(
+                    label = stringResource(R.string.settings_sensitivity_label),
+                    valueText = String.format(Locale.US, "%.2f", settings.detectionSensitivity),
+                )
                 Slider(
                     value = settings.detectionSensitivity,
                     onValueChange = onSensitivityChange,
                     valueRange = SessionSettings.MIN_SENSITIVITY..SessionSettings.MAX_SENSITIVITY,
                     modifier = Modifier.testTag("settings_sensitivity_slider"),
                 )
-                Text(
-                    text = stringResource(R.string.settings_sensitivity_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.settings_min_cooldown_label),
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    Text(
-                        text = "${settings.minActionCooldownMs} ms",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.secondary,
-                    )
-                }
+                SliderHeader(
+                    label = stringResource(R.string.settings_min_cooldown_label),
+                    valueText = "${settings.minActionCooldownMs} ms",
+                )
                 Slider(
                     value = settings.minActionCooldownMs.toFloat(),
                     onValueChange = { onMinCooldownChange(it.roundToLong()) },
                     valueRange = SessionSettings.MIN_COOLDOWN_MS.toFloat()..SessionSettings.MAX_COOLDOWN_MS.toFloat(),
                     modifier = Modifier.testTag("settings_cooldown_slider"),
                 )
-                Text(
-                    text = stringResource(R.string.settings_min_cooldown_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
                 SettingToggleRow(
                     title = stringResource(R.string.settings_auto_restart_label),
                     description = stringResource(R.string.settings_auto_restart_desc),
@@ -145,9 +116,7 @@ fun SettingsScreen(
                     onCheckedChange = onAutoRestartChange,
                     testTag = "settings_auto_restart_switch",
                 )
-
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
                 SettingToggleRow(
                     title = stringResource(R.string.settings_manual_assist_label),
                     description = stringResource(R.string.settings_manual_assist_desc),
@@ -158,7 +127,7 @@ fun SettingsScreen(
             }
 
             LabCard {
-                SectionHeader(stringResource(R.string.settings_section_feedback))
+                SectionHeader("Audio, Haptics & Appearance")
                 SettingToggleRow(
                     title = stringResource(R.string.settings_sound_label),
                     description = stringResource(R.string.settings_sound_desc),
@@ -166,6 +135,15 @@ fun SettingsScreen(
                     onCheckedChange = onSoundChange,
                     testTag = "settings_sound_switch",
                 )
+                if (settings.soundEnabled) {
+                    SliderHeader(label = "Sound volume", valueText = "${settings.soundVolume}%")
+                    Slider(
+                        value = settings.soundVolume.toFloat(),
+                        onValueChange = { onSoundVolumeChange(it.roundToInt()) },
+                        valueRange = 0f..100f,
+                        modifier = Modifier.testTag("settings_volume_slider"),
+                    )
+                }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SettingToggleRow(
                     title = stringResource(R.string.settings_haptics_label),
@@ -176,21 +154,24 @@ fun SettingsScreen(
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SettingToggleRow(
-                    title = stringResource(R.string.settings_reduced_motion_label),
-                    description = stringResource(R.string.settings_reduced_motion_desc),
-                    checked = settings.reducedMotion,
-                    onCheckedChange = onReducedMotionChange,
-                    testTag = "settings_reduced_motion_switch",
+                    title = "Dark theme",
+                    description = "Use dark charcoal hacker-lab theme (recommended for low glare).",
+                    checked = settings.darkTheme,
+                    onCheckedChange = onDarkThemeChange,
+                    testTag = "settings_dark_theme_switch",
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SettingToggleRow(
+                    title = "Show diagnostics on Home",
+                    description = "Display latency, dropped frames, and error codes when needed.",
+                    checked = settings.showDiagnostics,
+                    onCheckedChange = onShowDiagnosticsChange,
+                    testTag = "settings_diagnostics_switch",
                 )
             }
 
             LabCard {
-                SectionHeader(stringResource(R.string.settings_section_permissions))
-                Text(
-                    text = stringResource(R.string.settings_privacy_summary),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                SectionHeader("Setup & Data")
                 OutlinedButton(
                     onClick = onOpenAccessibilitySettings,
                     modifier = Modifier
@@ -198,35 +179,18 @@ fun SettingsScreen(
                         .height(48.dp)
                         .testTag("settings_accessibility_button"),
                 ) {
-                    Text(stringResource(R.string.settings_manage_accessibility))
+                    Text("Accessibility Setup")
                 }
                 OutlinedButton(
-                    onClick = onOpenNotificationSettings,
+                    onClick = { showClearHistoryDialog = true },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
-                        .testTag("settings_notifications_button"),
+                        .testTag("settings_clear_history_button"),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = sem.danger),
                 ) {
-                    Text(stringResource(R.string.settings_manage_notifications))
+                    Text(stringResource(R.string.history_clear))
                 }
-                OutlinedButton(
-                    onClick = onOpenAppInfo,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("settings_app_info_button"),
-                ) {
-                    Text(stringResource(R.string.settings_manage_app_info))
-                }
-            }
-
-            LabCard {
-                SectionHeader(stringResource(R.string.settings_section_maintenance))
-                Text(
-                    text = stringResource(R.string.settings_reset_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 OutlinedButton(
                     onClick = { showResetDialog = true },
                     modifier = Modifier
@@ -237,13 +201,23 @@ fun SettingsScreen(
                 ) {
                     Text(stringResource(R.string.settings_reset_button))
                 }
-                TextButton(
-                    onClick = onReplayOnboarding,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("settings_replay_onboarding_button"),
+            }
+
+            LabCard {
+                SectionHeader("Information")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(spacing.sm),
                 ) {
-                    Text(stringResource(R.string.settings_replay_onboarding))
+                    TextButton(onClick = { infoDialog = SettingsInfoDialog.PRIVACY }, modifier = Modifier.weight(1f)) {
+                        Text("Privacy")
+                    }
+                    TextButton(onClick = { infoDialog = SettingsInfoDialog.HELP }, modifier = Modifier.weight(1f)) {
+                        Text("Help")
+                    }
+                    TextButton(onClick = { infoDialog = SettingsInfoDialog.ABOUT }, modifier = Modifier.weight(1f)) {
+                        Text("About")
+                    }
                 }
             }
             Spacer(Modifier.height(spacing.sm))
@@ -256,13 +230,7 @@ fun SettingsScreen(
             title = { Text(stringResource(R.string.settings_reset_confirm_title)) },
             text = { Text(stringResource(R.string.settings_reset_confirm_body)) },
             confirmButton = {
-                Button(
-                    onClick = {
-                        showResetDialog = false
-                        onResetSettingsOnly()
-                    },
-                    modifier = Modifier.testTag("settings_reset_confirm_button"),
-                ) {
+                Button(onClick = { showResetDialog = false; onResetSettingsOnly() }) {
                     Text(stringResource(R.string.settings_reset_confirm_yes))
                 }
             },
@@ -272,6 +240,81 @@ fun SettingsScreen(
                 }
             },
         )
+    }
+
+    if (showClearHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearHistoryDialog = false },
+            title = { Text(stringResource(R.string.history_clear_confirm_title)) },
+            text = { Text(stringResource(R.string.history_clear_confirm_body)) },
+            confirmButton = {
+                Button(
+                    onClick = { showClearHistoryDialog = false; onClearHistory() },
+                    colors = ButtonDefaults.buttonColors(containerColor = sem.danger),
+                ) {
+                    Text(stringResource(R.string.history_clear_confirm_yes))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearHistoryDialog = false }) {
+                    Text(stringResource(R.string.history_cancel))
+                }
+            },
+        )
+    }
+
+    when (infoDialog) {
+        SettingsInfoDialog.PRIVACY -> AlertDialog(
+            onDismissRequest = { infoDialog = SettingsInfoDialog.NONE },
+            title = { Text(stringResource(R.string.about_privacy_title)) },
+            text = { Text(stringResource(R.string.about_privacy_body)) },
+            confirmButton = { TextButton(onClick = { infoDialog = SettingsInfoDialog.NONE }) { Text("Close") } },
+        )
+        SettingsInfoDialog.HELP -> AlertDialog(
+            onDismissRequest = { infoDialog = SettingsInfoDialog.NONE },
+            title = { Text(stringResource(R.string.home_guide_title)) },
+            text = {
+                Text(
+                    "${stringResource(R.string.home_guide_step_1)}\n\n" +
+                        "${stringResource(R.string.home_guide_step_2)}\n\n" +
+                        stringResource(R.string.home_guide_step_3),
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { infoDialog = SettingsInfoDialog.NONE; onReplayOnboarding() }) {
+                    Text("Replay Guide")
+                }
+            },
+            confirmButton = { TextButton(onClick = { infoDialog = SettingsInfoDialog.NONE }) { Text("Close") } },
+        )
+        SettingsInfoDialog.ABOUT -> AlertDialog(
+            onDismissRequest = { infoDialog = SettingsInfoDialog.NONE },
+            title = { Text(stringResource(R.string.about_title)) },
+            text = {
+                Text(
+                    "Version: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n" +
+                        "Package: ${BuildConfig.APPLICATION_ID}\n" +
+                        "Build: ${BuildConfig.BUILD_TYPE}\n" +
+                        "SDK: compile 37 / target 37 / min 24\n\n" +
+                        "${stringResource(R.string.about_separate_body)}\n\n" +
+                        stringResource(R.string.about_limitations_body),
+                )
+            },
+            confirmButton = { TextButton(onClick = { infoDialog = SettingsInfoDialog.NONE }) { Text("Close") } },
+        )
+        SettingsInfoDialog.NONE -> Unit
+    }
+}
+
+@Composable
+private fun SliderHeader(label: String, valueText: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text = label, style = MaterialTheme.typography.titleSmall)
+        Text(text = valueText, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
     }
 }
 
@@ -292,10 +335,6 @@ private fun SettingToggleRow(
             Text(text = title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
             Text(text = description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            modifier = Modifier.testTag(testTag),
-        )
+        Switch(checked = checked, onCheckedChange = onCheckedChange, modifier = Modifier.testTag(testTag))
     }
 }

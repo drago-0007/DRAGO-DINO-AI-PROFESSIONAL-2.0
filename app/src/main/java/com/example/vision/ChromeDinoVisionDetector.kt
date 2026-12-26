@@ -4,24 +4,30 @@ import com.example.domain.DetectionResult
 import com.example.domain.DetectionStatusTag
 import com.example.domain.DinoDetector
 import com.example.domain.ObstacleCandidate
+import com.example.domain.ObstacleType
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Pure Kotlin computer-vision detector for the original Chrome Dinosaur game.
+ * Pure-Kotlin computer-vision detector for the original Chrome Dinosaur game.
  *
- * Design principles:
- * - Rejects unrelated/colorful/cluttered screens as UNKNOWN.
+ * Improvements in v2:
+ * - Explicit layout validation (rejects unsupported aspect ratios/tiny split windows).
+ * - Multi-feature Bird vs. Cactus classification (clearance, aspect ratio, fill density, vertical span)
+ *   with explicit confidence scoring; uncertain obstacles are marked UNKNOWN_OBSTACLE.
+ * - Cross-frame horizontal velocity estimation for adaptive jump timing.
+ * - Multi-frame Game Over validation requiring BOTH centered text-band symmetry AND a dense
+ *   centered restart-icon blob AND stagnant obstacle motion across >= 3 consecutive frames.
+ * - Exports detected restart button normalized coordinates instead of using hardcoded tap points.
  * - Adapts automatically between Chrome light theme and Chrome dark theme.
- * - Estimates the ground line dynamically rather than hardcoding device pixel coordinates.
- * - Applies temporal consistency + hysteresis across recent frames.
- * - Never fabricates game detection or scores.
  */
 class ChromeDinoVisionDetector(
     private val temporalWindowSize: Int = 5,
     private val enterGameThreshold: Float = 0.58f,
     private val exitGameThreshold: Float = 0.44f,
+    private val requiredStagnantGameOverFrames: Int = 3,
 ) : DinoDetector {
 
     private val recentConfidences = ArrayDeque<Float>()
@@ -29,8 +35,12 @@ class ChromeDinoVisionDetector(
     private val recentGroundRows = ArrayDeque<Int>()
     private var lastFrameTimestampMs: Long = 0L
     private var lockedGameState: Boolean = false
-    private var stagnantObstacleFrames: Int = 0
+    private var stagnantGameOverFrames: Int = 0
     private var lastObstacleHash: Int = 0
+    private var lastNearestObstacleLeft: Float? = null
+    private var lastNearestObstacleTsMs: Long = 0L
+    private var lastWidth: Int = 0
+    private var lastHeight: Int = 0
 
     override fun reset() {
         recentConfidences.clear()
@@ -38,8 +48,12 @@ class ChromeDinoVisionDetector(
         recentGroundRows.clear()
         lastFrameTimestampMs = 0L
         lockedGameState = false
-        stagnantObstacleFrames = 0
+        stagnantGameOverFrames = 0
         lastObstacleHash = 0
+        lastNearestObstacleLeft = null
+        lastNearestObstacleTsMs = 0L
+        lastWidth = 0
+        lastHeight = 0
     }
 
     override fun analyze(frame: GrayscaleFrame): DetectionResult {
@@ -49,6 +63,18 @@ class ChromeDinoVisionDetector(
                 reason = "Invalid frame dimensions or timestamp",
             )
         }
+
+        // Detect orientation / resolution switch and cleanly reset temporal history.
+        if (lastWidth != 0 && (lastWidth != frame.width || lastHeight != frame.height)) {
+            recentGroundRows.clear()
+            recentConfidences.clear()
+            recentGameMatches.clear()
+            stagnantGameOverFrames = 0
+            lastNearestObstacleLeft = null
+        }
+        lastWidth = frame.width
+        lastHeight = frame.height
+
         if (lastFrameTimestampMs > 0L && frame.timestampMs <= lastFrameTimestampMs) {
             return DetectionResult(
                 gameDetected = false,
@@ -61,22 +87,40 @@ class ChromeDinoVisionDetector(
                 isDarkThemeFrame = false,
                 diagnosticReason = "Non-monotonic or duplicate frame timestamp",
                 statusTag = DetectionStatusTag.STALE_FRAME,
+                frameWidth = frame.width,
+                frameHeight = frame.height,
             )
         }
         lastFrameTimestampMs = frame.timestampMs
 
         val w = frame.width
         val h = frame.height
+        val aspect = w.toFloat() / h.toFloat()
+        // Reject extreme aspect ratios (e.g. tiny split-screen bars).
+        if (aspect < 0.35f || aspect > 3.2f) {
+            return DetectionResult(
+                gameDetected = false,
+                dinosaurDetected = false,
+                obstacleCandidates = emptyList(),
+                gameOverDetected = false,
+                confidence = 0f,
+                frameTimestampMs = frame.timestampMs,
+                groundLineYNormalized = null,
+                isDarkThemeFrame = false,
+                diagnosticReason = "Unsupported screen aspect ratio (${String.format(Locale.US, "%.2f", aspect)})",
+                statusTag = DetectionStatusTag.UNSUPPORTED_LAYOUT,
+                frameWidth = w,
+                frameHeight = h,
+            )
+        }
 
-        // Step 1: Sample background statistics across the game canvas region (avoiding top browser bar).
-        val topScan = (h * 0.16f).toInt().coerceAtLeast(1)
-        val bottomScan = (h * 0.88f).toInt().coerceAtMost(h - 2)
+        // Adaptive viewport scan skipping browser toolbar and bottom gesture bar.
+        val isLandscape = w > h
+        val topScan = (h * if (isLandscape) 0.12f else 0.16f).toInt().coerceAtLeast(1)
+        val bottomScan = (h * if (isLandscape) 0.90f else 0.86f).toInt().coerceAtMost(h - 2)
         val stats = sampleBackgroundStats(frame, w, topScan, bottomScan)
 
-        // Chrome Dino has a very flat monochrome canvas background (either bright light mode or dark gray/black mode).
-        // Reject busy photos, video frames, feeds, or mid-tone cluttered apps early.
-        val isFlatMonochrome = stats.backgroundRatio >= 0.72f
-        if (!isFlatMonochrome) {
+        if (stats.backgroundRatio < 0.72f) {
             recordTemporalSample(matched = false, confidence = 0.08f, groundRow = null)
             return DetectionResult(
                 gameDetected = false,
@@ -87,18 +131,19 @@ class ChromeDinoVisionDetector(
                 frameTimestampMs = frame.timestampMs,
                 groundLineYNormalized = null,
                 isDarkThemeFrame = stats.isDarkTheme,
-                diagnosticReason = "Screen is not a flat monochrome Dino canvas (bg ${(stats.backgroundRatio * 100).toInt()}%)",
+                diagnosticReason = "Non-Dino screen rejected (flat bg ${(stats.backgroundRatio * 100).toInt()}%)",
                 statusTag = DetectionStatusTag.REJECTED_SCREEN,
+                frameWidth = w,
+                frameHeight = h,
             )
         }
 
         val bgLuma = stats.medianLuma
         val fgContrastThreshold = if (stats.isDarkTheme) 34 else 38
 
-        // Step 2: Locate horizontal ground line inside the playfield viewport.
         val groundCandidate = findGroundLine(frame, w, topScan, bottomScan, bgLuma, fgContrastThreshold)
         if (groundCandidate == null) {
-            recordTemporalSample(matched = false, confidence = 0.16f, groundRow = null)
+            recordTemporalSample(matched = false, confidence = 0.15f, groundRow = null)
             return DetectionResult(
                 gameDetected = false,
                 dinosaurDetected = false,
@@ -108,19 +153,19 @@ class ChromeDinoVisionDetector(
                 frameTimestampMs = frame.timestampMs,
                 groundLineYNormalized = null,
                 isDarkThemeFrame = stats.isDarkTheme,
-                diagnosticReason = "Ground horizon line not found",
+                diagnosticReason = "Ground horizon line not detected",
                 statusTag = DetectionStatusTag.UNKNOWN,
+                frameWidth = w,
+                frameHeight = h,
             )
         }
 
         val groundY = stabilizeGroundRow(groundCandidate.rowY)
-        val laneHeight = max(22, (h * 0.19f).toInt())
+        val laneHeight = max(24, (h * if (isLandscape) 0.24f else 0.19f).toInt())
         val laneTop = (groundY - laneHeight).coerceAtLeast(topScan)
 
-        // Step 3: Detect the dinosaur silhouette band on the left portion of the playfield.
         val dinoMatch = detectDinosaur(frame, w, laneTop, groundY, bgLuma, fgContrastThreshold)
 
-        // Step 4: Detect obstacle clusters ahead of the dinosaur.
         val searchStartX = if (dinoMatch != null) {
             (dinoMatch.rightX + max(4, w / 55)).coerceAtMost(w - 2)
         } else {
@@ -129,7 +174,7 @@ class ChromeDinoVisionDetector(
         val searchEndX = (w * 0.94f).toInt().coerceAtMost(w - 1)
         val dinoXNorm = dinoMatch?.let { ((it.leftX + it.rightX) * 0.5f) / w } ?: 0.14f
 
-        val obstacles = detectObstacles(
+        val rawObstacles = detectAndClassifyObstacles(
             frame = frame,
             w = w,
             h = h,
@@ -142,28 +187,31 @@ class ChromeDinoVisionDetector(
             dinoNormX = dinoXNorm,
         )
 
-        // Step 5: Check for centered "GAME OVER" + restart button silhouette.
-        val gameOverPattern = detectGameOverBanner(
+        val obstaclesWithSpeed = attachHorizontalSpeed(rawObstacles, frame.timestampMs)
+
+        // Strict Game Over recognition: requires flanking text symmetry + centered replay icon blob + stagnation.
+        val gameOverMatch = detectGameOverStructure(
             frame = frame,
             w = w,
+            h = h,
             laneTop = laneTop,
             groundY = groundY,
             bgLuma = bgLuma,
             contrastThreshold = fgContrastThreshold,
         )
 
-        val currentObstacleHash = obstacles.fold(0) { acc, o ->
+        val currentObstacleHash = obstaclesWithSpeed.fold(0) { acc, o ->
             acc * 31 + (o.normalizedLeft * 100).toInt()
         }
-        if (gameOverPattern && currentObstacleHash == lastObstacleHash) {
-            stagnantObstacleFrames++
+        if (gameOverMatch.confidence >= 0.58f && currentObstacleHash == lastObstacleHash) {
+            stagnantGameOverFrames++
         } else {
-            stagnantObstacleFrames = 0
+            stagnantGameOverFrames = 0
         }
         lastObstacleHash = currentObstacleHash
-        val confirmedGameOver = gameOverPattern && (stagnantObstacleFrames >= 1 || obstacles.isEmpty())
+        val confirmedGameOver = gameOverMatch.confidence >= 0.68f &&
+            stagnantGameOverFrames >= requiredStagnantGameOverFrames
 
-        // Step 6: Compute raw confidence combining flat canvas + ground line strength + dino silhouette.
         val groundScore = groundCandidate.coverage.coerceIn(0f, 1f)
         val dinoScore = dinoMatch?.score ?: 0f
         val bgScore = stats.backgroundRatio.coerceIn(0f, 1f)
@@ -189,26 +237,27 @@ class ChromeDinoVisionDetector(
         }
 
         val reason = when (tag) {
-            DetectionStatusTag.GAME_OVER -> "Game over banner & ground line confirmed"
+            DetectionStatusTag.GAME_OVER -> "Game Over & restart button confirmed (${stagnantGameOverFrames}f)"
             DetectionStatusTag.GAME_ACTIVE -> {
-                if (obstacles.isEmpty()) {
-                    "Dino horizon locked; lane clear"
+                if (obstaclesWithSpeed.isEmpty()) {
+                    "Horizon locked; lane clear"
                 } else {
-                    "Dino horizon locked; ${obstacles.size} obstacle candidate(s)"
+                    val nearest = obstaclesWithSpeed.minByOrNull { it.distanceFromDino }
+                    "Locked; ${obstaclesWithSpeed.size} obstacle(s), nearest=${nearest?.type?.name}"
                 }
             }
-            DetectionStatusTag.GAME_CANDIDATE -> "Candidate detected; confirming across frames"
+            DetectionStatusTag.GAME_CANDIDATE -> "Calibrating — confirming Dino across frames"
             else -> if (dinoMatch == null) {
                 "Ground line seen, waiting for Dino silhouette"
             } else {
-                "Insufficient confidence (${(smoothed * 100).toInt()}%)"
+                "Low confidence (${(smoothed * 100).toInt()}%)"
             }
         }
 
         return DetectionResult(
             gameDetected = lockedGameState,
             dinosaurDetected = dinoMatch != null,
-            obstacleCandidates = if (lockedGameState) obstacles else emptyList(),
+            obstacleCandidates = if (lockedGameState) obstaclesWithSpeed else emptyList(),
             gameOverDetected = lockedGameState && confirmedGameOver,
             confidence = smoothed,
             frameTimestampMs = frame.timestampMs,
@@ -217,7 +266,35 @@ class ChromeDinoVisionDetector(
             diagnosticReason = reason,
             statusTag = tag,
             dinoNormalizedX = if (dinoMatch != null) dinoXNorm else null,
+            gameOverConfidence = if (confirmedGameOver) gameOverMatch.confidence else 0f,
+            restartButtonNormalizedX = if (confirmedGameOver) gameOverMatch.buttonXNorm else null,
+            restartButtonNormalizedY = if (confirmedGameOver) gameOverMatch.buttonYNorm else null,
+            frameWidth = w,
+            frameHeight = h,
         )
+    }
+
+    private fun attachHorizontalSpeed(
+        obstacles: List<ObstacleCandidate>,
+        nowMs: Long,
+    ): List<ObstacleCandidate> {
+        val nearest = obstacles.minByOrNull { it.distanceFromDino } ?: run {
+            lastNearestObstacleLeft = null
+            lastNearestObstacleTsMs = nowMs
+            return obstacles
+        }
+        val prevX = lastNearestObstacleLeft
+        val dtSec = ((nowMs - lastNearestObstacleTsMs) / 1000f).coerceAtLeast(0.016f)
+        val speed = if (prevX != null && nowMs > lastNearestObstacleTsMs && dtSec < 0.8f) {
+            ((prevX - nearest.normalizedLeft) / dtSec).coerceIn(0f, 1.5f)
+        } else {
+            0f
+        }
+        lastNearestObstacleLeft = nearest.normalizedLeft
+        lastNearestObstacleTsMs = nowMs
+        return obstacles.map { o ->
+            if (o === nearest) o.copy(estimatedSpeedPerSec = speed) else o
+        }
     }
 
     private fun sampleBackgroundStats(
@@ -245,7 +322,6 @@ class ChromeDinoVisionDetector(
                 bestBin = i
             }
         }
-        // Combine adjacent bins around the mode to allow subtle anti-aliasing/compression noise.
         var nearCount = 0
         for (i in max(0, bestBin - 1)..min(31, bestBin + 1)) {
             nearCount += bins[i]
@@ -285,7 +361,6 @@ class ChromeDinoVisionDetector(
             }
             val coverage = fgCount.toFloat() / spanWidth.toFloat()
             if (coverage >= 0.45f) {
-                // Ensure this is a thin horizon line rather than a solid filled rectangle.
                 var aboveFg = 0
                 val aboveY = (y - 3).coerceAtLeast(topScan)
                 for (x in startX until endX step 2) {
@@ -317,8 +392,6 @@ class ChromeDinoVisionDetector(
         val scanHeight = max(1, scanBottom - laneTop)
 
         var activeCols = 0
-        var firstX = -1
-        var lastX = -1
         var bestRunStart = -1
         var bestRunEnd = -1
         var curRunStart = -1
@@ -330,11 +403,8 @@ class ChromeDinoVisionDetector(
                     colFg++
                 }
             }
-            val isFgCol = colFg >= max(2, scanHeight / 8)
-            if (isFgCol) {
+            if (colFg >= max(2, scanHeight / 8)) {
                 if (curRunStart == -1) curRunStart = x
-                if (firstX == -1) firstX = x
-                lastX = x
                 activeCols++
             } else if (curRunStart != -1) {
                 if (x - curRunStart > bestRunEnd - bestRunStart) {
@@ -354,7 +424,6 @@ class ChromeDinoVisionDetector(
         val widthFraction = blobWidth.toFloat() / w.toFloat()
         if (widthFraction !in 0.025f..0.19f) return null
 
-        // Check vertical bounding height inside the dino column range.
         var topY = scanBottom
         var bottomY = laneTop
         var fgPixels = 0
@@ -376,7 +445,7 @@ class ChromeDinoVisionDetector(
         return DinoMatch(leftX = bestRunStart, rightX = bestRunEnd, score = score)
     }
 
-    private fun detectObstacles(
+    private fun detectAndClassifyObstacles(
         frame: GrayscaleFrame,
         w: Int,
         h: Int,
@@ -389,6 +458,7 @@ class ChromeDinoVisionDetector(
         dinoNormX: Float,
     ): List<ObstacleCandidate> {
         val scanBottom = (groundY - 2).coerceAtLeast(laneTop + 1)
+        val laneSpan = max(1, scanBottom - laneTop)
         val results = mutableListOf<ObstacleCandidate>()
         var inCluster = false
         var clusterStart = 0
@@ -401,21 +471,47 @@ class ChromeDinoVisionDetector(
             val height = (clusterBottom - clusterTop + 1).coerceAtLeast(1)
             val isReasonableSize = width >= max(3, w / 80) && height >= 6 && width <= (w * 0.24f).toInt()
             val density = clusterFg.toFloat() / max(1, width * height).toFloat()
-            if (isReasonableSize && density >= 0.18f) {
-                val clearanceFromGround = (groundY - clusterBottom).coerceAtLeast(0)
-                val isAerial = clearanceFromGround > max(5, (scanBottom - laneTop) / 4)
-                val normLeft = clusterStart.toFloat() / w.toFloat()
-                results.add(
-                    ObstacleCandidate(
-                        normalizedLeft = normLeft,
-                        normalizedRight = clusterEnd.toFloat() / w.toFloat(),
-                        normalizedTop = clusterTop.toFloat() / h.toFloat(),
-                        normalizedBottom = clusterBottom.toFloat() / h.toFloat(),
-                        distanceFromDino = (normLeft - dinoNormX).coerceAtLeast(0f),
-                        isAerial = isAerial,
-                    ),
-                )
+            if (!isReasonableSize || density < 0.18f) return
+
+            val aspectRatio = width.toFloat() / height.toFloat()
+            val clearanceNorm = (groundY - clusterBottom).coerceAtLeast(0).toFloat() / laneSpan.toFloat()
+
+            // Multi-feature Bird vs. Cactus classifier
+            val isGrounded = clearanceNorm <= 0.20f
+            val isElevated = clearanceNorm >= 0.26f
+            val type: ObstacleType
+            val conf: Float
+            when {
+                isGrounded && density >= 0.25f && aspectRatio <= 2.4f -> {
+                    type = ObstacleType.CACTUS
+                    conf = (0.62f + if (aspectRatio <= 1.35f) 0.20f else 0.08f + if (density >= 0.40f) 0.10f else 0f)
+                        .coerceIn(0f, 0.96f)
+                }
+                isElevated && aspectRatio >= 0.95f && density in 0.20f..0.78f -> {
+                    type = ObstacleType.BIRD
+                    conf = (0.60f + if (aspectRatio >= 1.25f) 0.20f else 0.08f + if (clearanceNorm >= 0.35f) 0.10f else 0f)
+                        .coerceIn(0f, 0.95f)
+                }
+                else -> {
+                    type = ObstacleType.UNKNOWN_OBSTACLE
+                    conf = 0.35f
+                }
             }
+
+            val normLeft = clusterStart.toFloat() / w.toFloat()
+            results.add(
+                ObstacleCandidate(
+                    normalizedLeft = normLeft,
+                    normalizedRight = clusterEnd.toFloat() / w.toFloat(),
+                    normalizedTop = clusterTop.toFloat() / h.toFloat(),
+                    normalizedBottom = clusterBottom.toFloat() / h.toFloat(),
+                    distanceFromDino = (normLeft - dinoNormX).coerceAtLeast(0f),
+                    type = type,
+                    confidence = conf,
+                    aspectRatio = aspectRatio,
+                    fillDensity = density,
+                ),
+            )
         }
 
         for (x in startX..endX) {
@@ -446,39 +542,84 @@ class ChromeDinoVisionDetector(
                 inCluster = false
             }
         }
-        if (inCluster) {
-            flushCluster(endX)
-        }
+        if (inCluster) flushCluster(endX)
         return results
     }
 
-    private fun detectGameOverBanner(
+    /**
+     * Checks for Chrome Dino Game Over layout:
+     * 1. Upper centered horizontal text band ("GAME OVER") with left/right symmetry.
+     * 2. Lower centered compact square replay-icon blob directly below the text band.
+     */
+    private fun detectGameOverStructure(
         frame: GrayscaleFrame,
         w: Int,
+        h: Int,
         laneTop: Int,
         groundY: Int,
         bgLuma: Int,
         contrastThreshold: Int,
-    ): Boolean {
-        val bannerTop = (laneTop - (groundY - laneTop)).coerceAtLeast(1)
-        val bannerBottom = (laneTop + ((groundY - laneTop) * 0.45f).toInt()).coerceAtMost(groundY - 2)
-        if (bannerBottom <= bannerTop) return false
+    ): GameOverMatch {
+        val laneH = max(16, groundY - laneTop)
+        val textTop = (laneTop - (laneH * 0.95f).toInt()).coerceAtLeast(2)
+        val textBottom = (laneTop - (laneH * 0.40f).toInt()).coerceAtLeast(textTop + 4)
+        val midX = w / 2
+        val halfSpan = (w * 0.22f).toInt().coerceAtLeast(12)
 
-        val left = (w * 0.30f).toInt()
-        val right = (w * 0.70f).toInt()
-        var fgPixels = 0
-        var totalPixels = 0
-        for (y in bannerTop..bannerBottom) {
+        val leftDensity = regionDensity(frame, (midX - halfSpan).coerceAtLeast(0), textTop, midX, textBottom, bgLuma, contrastThreshold)
+        val rightDensity = regionDensity(frame, midX, textTop, (midX + halfSpan).coerceAtMost(w - 1), textBottom, bgLuma, contrastThreshold)
+        val outerLeftDensity = regionDensity(frame, (w * 0.04f).toInt(), textTop, (midX - halfSpan - 4).coerceAtLeast(1), textBottom, bgLuma, contrastThreshold)
+        val outerRightDensity = regionDensity(frame, (midX + halfSpan + 4).coerceAtMost(w - 2), textTop, (w * 0.96f).toInt(), textBottom, bgLuma, contrastThreshold)
+
+        val textBandValid = leftDensity in 0.08f..0.52f &&
+            rightDensity in 0.08f..0.52f &&
+            abs(leftDensity - rightDensity) <= 0.22f &&
+            outerLeftDensity < 0.08f &&
+            outerRightDensity < 0.08f
+
+        if (!textBandValid) return GameOverMatch(0f, null, null)
+
+        // Check compact centered replay button below the text banner.
+        val iconHalfW = max(5, (w * 0.055f).toInt())
+        val iconTop = (textBottom + 2).coerceAtMost(groundY - 6)
+        val iconBottom = (iconTop + max(8, (laneH * 0.50f).toInt())).coerceAtMost(groundY - 2)
+        val iconDensity = regionDensity(
+            frame,
+            (midX - iconHalfW).coerceAtLeast(0),
+            iconTop,
+            (midX + iconHalfW).coerceAtMost(w - 1),
+            iconBottom,
+            bgLuma,
+            contrastThreshold,
+        )
+        val iconValid = iconDensity in 0.20f..0.85f
+        if (!iconValid) return GameOverMatch(0.42f, null, null)
+
+        val symmetryScore = 1f - (abs(leftDensity - rightDensity) / 0.25f).coerceIn(0f, 1f)
+        val conf = (0.62f + symmetryScore * 0.22f + (iconDensity.coerceIn(0.25f, 0.70f) * 0.2f)).coerceIn(0f, 0.97f)
+        val buttonY = ((iconTop + iconBottom) * 0.5f) / h.toFloat()
+        return GameOverMatch(conf, 0.50f, buttonY)
+    }
+
+    private fun regionDensity(
+        frame: GrayscaleFrame,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+        bgLuma: Int,
+        contrastThreshold: Int,
+    ): Float {
+        if (right <= left || bottom <= top) return 0f
+        var fg = 0
+        var total = 0
+        for (y in top..bottom) {
             for (x in left..right) {
-                totalPixels++
-                if (abs(frame.luminanceAt(x, y) - bgLuma) >= contrastThreshold) {
-                    fgPixels++
-                }
+                total++
+                if (abs(frame.luminanceAt(x, y) - bgLuma) >= contrastThreshold) fg++
             }
         }
-        val ratio = if (totalPixels > 0) fgPixels.toFloat() / totalPixels.toFloat() else 0f
-        // GAME OVER text + centered replay icon yields modest structured foreground density in center band.
-        return ratio in 0.06f..0.38f
+        return if (total > 0) fg.toFloat() / total.toFloat() else 0f
     }
 
     private fun recordTemporalSample(matched: Boolean, confidence: Float, groundRow: Int?) {
@@ -521,5 +662,11 @@ class ChromeDinoVisionDetector(
         val leftX: Int,
         val rightX: Int,
         val score: Float,
+    )
+
+    private data class GameOverMatch(
+        val confidence: Float,
+        val buttonXNorm: Float?,
+        val buttonYNorm: Float?,
     )
 }

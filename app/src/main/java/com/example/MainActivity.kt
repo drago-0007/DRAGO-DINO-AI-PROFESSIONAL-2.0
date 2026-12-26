@@ -27,14 +27,10 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -66,8 +62,6 @@ import com.example.domain.AppError
 import com.example.domain.ErrorCode
 import com.example.platform.DinoAccessibilityService
 import com.example.platform.DinoCaptureService
-import com.example.presentation.AboutScreen
-import com.example.presentation.ControlScreen
 import com.example.presentation.HistoryScreen
 import com.example.presentation.HomeScreen
 import com.example.presentation.MainViewModel
@@ -77,10 +71,8 @@ import com.example.ui.theme.DragoDinoTheme
 import kotlinx.coroutines.launch
 
 private const val ROUTE_HOME = "home"
-private const val ROUTE_CONTROL = "control"
 private const val ROUTE_HISTORY = "history"
 private const val ROUTE_SETTINGS = "settings"
-private const val ROUTE_ABOUT = "about"
 
 private data class NavDestinationItem(
     val route: String,
@@ -106,7 +98,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            DragoDinoTheme {
+            val settings by viewModel.settings.collectAsStateWithLifecycle()
+            DragoDinoTheme(darkTheme = settings.darkTheme) {
                 DragoDinoApp(viewModel = viewModel)
             }
         }
@@ -130,6 +123,11 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
     val snapshot by viewModel.controlSnapshot.collectAsStateWithLifecycle()
     val permissions by viewModel.permissions.collectAsStateWithLifecycle()
     val historyState by viewModel.historyState.collectAsStateWithLifecycle()
+
+    val diagnosticsCopiedMessage = stringResource(R.string.control_diagnostics_copied)
+    val chromeLaunchFailedMessage = stringResource(R.string.home_chrome_launch_failed)
+    val historyClearedMessage = stringResource(R.string.history_cleared_snackbar)
+    val settingsResetMessage = stringResource(R.string.settings_reset_done)
 
     val projectionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
@@ -163,7 +161,7 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         cm?.setPrimaryClip(ClipData.newPlainText("DRAGO DINO AI Diagnostics", report))
         scope.launch {
-            snackbarHostState.showSnackbar(context.getString(R.string.control_diagnostics_copied))
+            snackbarHostState.showSnackbar(diagnosticsCopiedMessage)
         }
     }
 
@@ -173,10 +171,7 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
     }
 
     if (!settings.onboardingCompleted) {
-        OnboardingScreen(
-            reducedMotion = settings.reducedMotion,
-            onComplete = { viewModel.completeOnboarding() },
-        )
+        OnboardingScreen(onComplete = { viewModel.completeOnboarding() })
         return
     }
 
@@ -187,10 +182,8 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
     val destinations = remember {
         listOf(
             NavDestinationItem(ROUTE_HOME, R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
-            NavDestinationItem(ROUTE_CONTROL, R.string.nav_control, Icons.Filled.Tune, Icons.Outlined.Tune, "nav_control"),
             NavDestinationItem(ROUTE_HISTORY, R.string.nav_history, Icons.Filled.History, Icons.Outlined.History, "nav_history"),
             NavDestinationItem(ROUTE_SETTINGS, R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings"),
-            NavDestinationItem(ROUTE_ABOUT, R.string.nav_about, Icons.Filled.Info, Icons.Outlined.Info, "nav_about"),
         )
     }
 
@@ -216,9 +209,15 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
         }
     }
 
+    fun stopSessionNormal() {
+        DinoCaptureService.sendAction(context, DinoCaptureService.ACTION_STOP)
+        viewModel.coordinator.stopSession(reasonMessage = "Session stopped by user")
+        viewModel.refreshPermissions()
+    }
+
     fun emergencyStop() {
         DinoCaptureService.sendAction(context, DinoCaptureService.ACTION_STOP)
-        viewModel.coordinator.stopSession(reasonMessage = "Stopped via Emergency Stop")
+        viewModel.coordinator.emergencyStop("Stopped via Emergency Stop")
         viewModel.refreshPermissions()
     }
 
@@ -239,12 +238,22 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
                     HomeScreen(
                         snapshot = snapshot,
                         permissions = permissions,
-                        onOpenControl = { navigateTo(ROUTE_CONTROL) },
+                        showDiagnostics = settings.showDiagnostics,
+                        onRequestStartSession = ::startProjectionRequest,
+                        onPause = {
+                            DinoCaptureService.sendAction(context, DinoCaptureService.ACTION_PAUSE)
+                            viewModel.coordinator.pauseSession("Paused by user")
+                        },
+                        onResume = {
+                            DinoCaptureService.sendAction(context, DinoCaptureService.ACTION_RESUME)
+                            viewModel.coordinator.resumeSession()
+                        },
+                        onStop = ::stopSessionNormal,
                         onEmergencyStop = ::emergencyStop,
                         onOpenChrome = {
                             if (!viewModel.permissionProvider.openChrome()) {
                                 scope.launch {
-                                    snackbarHostState.showSnackbar(context.getString(R.string.home_chrome_launch_failed))
+                                    snackbarHostState.showSnackbar(chromeLaunchFailedMessage)
                                 }
                             }
                         },
@@ -260,32 +269,14 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
                         onDismissError = { viewModel.dismissError() },
                     )
                 }
-                composable(ROUTE_CONTROL) {
-                    ControlScreen(
-                        snapshot = snapshot,
-                        permissions = permissions,
-                        onRequestStartSession = ::startProjectionRequest,
-                        onPause = {
-                            DinoCaptureService.sendAction(context, DinoCaptureService.ACTION_PAUSE)
-                            viewModel.coordinator.pauseSession("Paused by user")
-                        },
-                        onResume = {
-                            DinoCaptureService.sendAction(context, DinoCaptureService.ACTION_RESUME)
-                            viewModel.coordinator.resumeSession()
-                        },
-                        onEmergencyStop = ::emergencyStop,
-                        onCopyDiagnostics = ::copyDiagnostics,
-                        onDismissError = { viewModel.dismissError() },
-                    )
-                }
                 composable(ROUTE_HISTORY) {
                     HistoryScreen(
                         state = historyState,
-                        onRetry = { viewModel.retryHistory() },
+                        onRetry = { viewModel.observeHistory() },
                         onClearHistory = {
                             viewModel.clearHistory()
                             scope.launch {
-                                snackbarHostState.showSnackbar(context.getString(R.string.history_cleared_snackbar))
+                                snackbarHostState.showSnackbar(historyClearedMessage)
                             }
                         },
                     )
@@ -298,22 +289,25 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
                         onForceManualAssistChange = viewModel::updateForceManualAssist,
                         onMinCooldownChange = viewModel::updateMinCooldownMs,
                         onSoundChange = viewModel::updateSoundEnabled,
+                        onSoundVolumeChange = viewModel::updateSoundVolume,
                         onHapticsChange = viewModel::updateHapticsEnabled,
-                        onReducedMotionChange = viewModel::updateReducedMotion,
+                        onDarkThemeChange = viewModel::updateDarkTheme,
+                        onShowDiagnosticsChange = viewModel::updateShowDiagnostics,
                         onOpenAccessibilitySettings = { viewModel.permissionProvider.openAccessibilitySettings() },
-                        onOpenNotificationSettings = { viewModel.permissionProvider.openNotificationSettings() },
-                        onOpenAppInfo = { viewModel.permissionProvider.openAppInfo() },
+                        onClearHistory = {
+                            viewModel.clearHistory()
+                            scope.launch {
+                                snackbarHostState.showSnackbar(historyClearedMessage)
+                            }
+                        },
                         onResetSettingsOnly = {
                             viewModel.resetSettingsOnly()
                             scope.launch {
-                                snackbarHostState.showSnackbar(context.getString(R.string.settings_reset_done))
+                                snackbarHostState.showSnackbar(settingsResetMessage)
                             }
                         },
                         onReplayOnboarding = viewModel::replayOnboarding,
                     )
-                }
-                composable(ROUTE_ABOUT) {
-                    AboutScreen()
                 }
             }
         }

@@ -9,6 +9,8 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "session_history")
@@ -23,6 +25,7 @@ data class SessionEntity(
     val averageConfidence: Float,
     val framesAnalyzed: Int,
     val gesturesSent: Int,
+    val errorCode: String? = null,
 )
 
 @Dao
@@ -39,7 +42,7 @@ interface SessionDao {
 
 @Database(
     entities = [SessionEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class SessionDatabase : RoomDatabase() {
@@ -47,6 +50,13 @@ abstract class SessionDatabase : RoomDatabase() {
 
     companion object {
         private const val DB_NAME = "drago_dino_sessions.db"
+
+        /** Non-destructive migration preserving all existing v1 session records. */
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE session_history ADD COLUMN errorCode TEXT")
+            }
+        }
 
         @Volatile
         private var instance: SessionDatabase? = null
@@ -57,7 +67,7 @@ abstract class SessionDatabase : RoomDatabase() {
                     context.applicationContext,
                     SessionDatabase::class.java,
                     DB_NAME,
-                ).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2).build().also { instance = it }
             }
         }
     }

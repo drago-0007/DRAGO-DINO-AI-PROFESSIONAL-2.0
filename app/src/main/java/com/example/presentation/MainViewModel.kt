@@ -47,12 +47,8 @@ class MainViewModel(
     private val _permissions = MutableStateFlow(permissionProvider.snapshot(projectionActive = false))
     val permissions: StateFlow<PermissionSnapshot> = _permissions.asStateFlow()
 
-    private val _historyRetryTick = MutableStateFlow(0)
     private val _historyState = MutableStateFlow<HistoryUiState>(HistoryUiState.Loading)
     val historyState: StateFlow<HistoryUiState> = _historyState.asStateFlow()
-
-    private val _transientMessage = MutableStateFlow<String?>(null)
-    val transientMessage: StateFlow<String?> = _transientMessage.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -84,11 +80,6 @@ class MainViewModel(
         }
     }
 
-    fun retryHistory() {
-        _historyRetryTick.value++
-        observeHistory()
-    }
-
     fun refreshPermissions() {
         val snap = coordinator.snapshot.value
         _permissions.value = permissionProvider.snapshot(projectionActive = snap.isSessionActive)
@@ -108,51 +99,43 @@ class MainViewModel(
     }
 
     fun updateSensitivity(value: Float) {
-        viewModelScope.launch {
-            settingsRepository.updateSettings { it.copy(detectionSensitivity = value) }
-        }
+        viewModelScope.launch { settingsRepository.updateSettings { it.copy(detectionSensitivity = value) } }
     }
 
     fun updateAutoRestart(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.updateSettings { it.copy(autoRestartEnabled = enabled) }
-        }
+        viewModelScope.launch { settingsRepository.updateSettings { it.copy(autoRestartEnabled = enabled) } }
     }
 
     fun updateForceManualAssist(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.updateSettings { it.copy(forceManualAssist = enabled) }
-        }
+        viewModelScope.launch { settingsRepository.updateSettings { it.copy(forceManualAssist = enabled) } }
     }
 
     fun updateMinCooldownMs(ms: Long) {
-        viewModelScope.launch {
-            settingsRepository.updateSettings { it.copy(minActionCooldownMs = ms) }
-        }
+        viewModelScope.launch { settingsRepository.updateSettings { it.copy(minActionCooldownMs = ms) } }
     }
 
     fun updateSoundEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.updateSettings { it.copy(soundEnabled = enabled) }
-        }
+        viewModelScope.launch { settingsRepository.updateSettings { it.copy(soundEnabled = enabled) } }
+    }
+
+    fun updateSoundVolume(volume: Int) {
+        viewModelScope.launch { settingsRepository.updateSettings { it.copy(soundVolume = volume) } }
     }
 
     fun updateHapticsEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.updateSettings { it.copy(hapticsEnabled = enabled) }
-        }
+        viewModelScope.launch { settingsRepository.updateSettings { it.copy(hapticsEnabled = enabled) } }
     }
 
-    fun updateReducedMotion(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.updateSettings { it.copy(reducedMotion = enabled) }
-        }
+    fun updateDarkTheme(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.updateSettings { it.copy(darkTheme = enabled) } }
+    }
+
+    fun updateShowDiagnostics(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.updateSettings { it.copy(showDiagnostics = enabled) } }
     }
 
     fun resetSettingsOnly() {
-        viewModelScope.launch {
-            settingsRepository.resetSettingsPreservingOnboarding()
-        }
+        viewModelScope.launch { settingsRepository.resetSettingsPreservingOnboarding() }
     }
 
     fun clearHistory() {
@@ -167,14 +150,6 @@ class MainViewModel(
     }
 
     fun dismissError() = coordinator.dismissError()
-
-    fun consumeTransientMessage() {
-        _transientMessage.value = null
-    }
-
-    fun showTransientMessage(msg: String) {
-        _transientMessage.value = msg
-    }
 
     class Factory(
         private val coordinator: DinoSessionCoordinator,

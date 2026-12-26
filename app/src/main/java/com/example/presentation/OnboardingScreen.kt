@@ -1,10 +1,6 @@
 package com.example.presentation
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -28,8 +24,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
-import androidx.compose.material.icons.outlined.CenterFocusStrong
-import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.Security
@@ -67,16 +61,13 @@ private data class OnboardingStep(
 
 @Composable
 fun OnboardingScreen(
-    reducedMotion: Boolean,
     onComplete: () -> Unit,
 ) {
     val steps = remember {
         listOf(
-            OnboardingStep(R.string.onboarding_title_1, R.string.onboarding_body_1, Icons.Outlined.CenterFocusStrong),
             OnboardingStep(R.string.onboarding_title_2, R.string.onboarding_body_2, Icons.Outlined.OpenInBrowser),
             OnboardingStep(R.string.onboarding_title_3, R.string.onboarding_body_3, Icons.Outlined.Security),
             OnboardingStep(R.string.onboarding_title_4, R.string.onboarding_body_4, Icons.Outlined.Lock),
-            OnboardingStep(R.string.onboarding_title_5, R.string.onboarding_body_5, Icons.Outlined.CheckCircle),
         )
     }
     var index by remember { mutableIntStateOf(0) }
@@ -133,17 +124,15 @@ fun OnboardingScreen(
                 verticalArrangement = Arrangement.spacedBy(spacing.lg),
             ) {
                 val previewPainter = if (LocalInspectionMode.current) {
-                    painterResource(R.drawable.img_lab_banner)
-                } else {
-                    null
-                }
+                    painterResource(R.drawable.img_demon_castle_banner)
+                } else null
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     color = MaterialTheme.colorScheme.surfaceContainerLowest,
                 ) {
                     AsyncImage(
-                        model = R.drawable.img_lab_banner,
+                        model = R.drawable.img_demon_castle_banner,
                         contentDescription = stringResource(R.string.home_hero_cd),
                         placeholder = previewPainter,
                         error = previewPainter,
@@ -154,60 +143,44 @@ fun OnboardingScreen(
                     )
                 }
 
-                val stepContent: @Composable (Int) -> Unit = { idx ->
-                    val item = steps[idx]
-                    LabCard(
-                        borderColor = MaterialTheme.colorScheme.outline,
+                val item = steps[index]
+                LabCard(borderColor = MaterialTheme.colorScheme.outline) {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(44.dp),
                     ) {
-                        Surface(
-                            shape = MaterialTheme.shapes.small,
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(44.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = item.icon,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(24.dp),
-                                )
-                            }
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = item.icon,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(24.dp),
+                            )
                         }
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = stringResource(item.titleRes),
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = stringResource(item.bodyRes),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
-                }
-
-                if (reducedMotion) {
-                    stepContent(index)
-                } else {
-                    AnimatedContent(
-                        targetState = index,
-                        transitionSpec = { fadeIn() togetherWith fadeOut() },
-                        label = "onboarding_step",
-                    ) { target -> stepContent(target) }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = stringResource(item.titleRes),
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = stringResource(item.bodyRes),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     repeat(steps.size) { dot ->
                         val active = dot == index
                         Box(
                             modifier = Modifier
                                 .padding(horizontal = 4.dp)
-                                .height(6.dp)
                                 .size(width = if (active) 24.dp else 6.dp, height = 6.dp)
                                 .clip(CircleShape)
                                 .background(
@@ -231,23 +204,13 @@ fun OnboardingScreen(
                             .height(50.dp)
                             .testTag("onboarding_back_button"),
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.size(6.dp))
                         Text(stringResource(R.string.onboarding_back))
                     }
                 }
                 Button(
-                    onClick = {
-                        if (index < steps.lastIndex) {
-                            index++
-                        } else {
-                            onComplete()
-                        }
-                    },
+                    onClick = { if (index < steps.lastIndex) index++ else onComplete() },
                     modifier = Modifier
                         .weight(1f)
                         .height(50.dp)
@@ -259,11 +222,7 @@ fun OnboardingScreen(
                         ),
                     )
                     Spacer(Modifier.size(6.dp))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
+                    Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
                 }
             }
         }
