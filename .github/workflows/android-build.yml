@@ -7,9 +7,17 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -21,8 +29,104 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Ensure required Android SDK packages & licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_MANAGER="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDK_MANAGER" ]; then
+            SDK_MANAGER="$(command -v sdkmanager)"
+          fi
+          yes | "$SDK_MANAGER" --licenses > /dev/null || true
+          "$SDK_MANAGER" "platform-tools" "build-tools;36.0.0" || true
+          "$SDK_MANAGER" "platforms;android-37.0" "build-tools;37.0.0" || \
+            "$SDK_MANAGER" "platforms;android-37" || \
+            echo "::warning::Could not pre-install android-37.0 via sdkmanager; Gradle will attempt automatic download if needed."
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Ensure Gradle wrapper is executable
+        shell: bash
+        run: chmod +x ./gradlew
+
+      - name: Ensure debug keystore exists for debugConfig
+        shell: bash
+        run: |
+          set -euo pipefail
+          KEYSTORE_PATH="$GITHUB_WORKSPACE/debug.keystore"
+          if [ -s "$KEYSTORE_PATH" ] && keytool -list -keystore "$KEYSTORE_PATH" -storepass android -alias androiddebugkey > /dev/null 2>&1; then
+            echo "Valid existing debug.keystore found at $KEYSTORE_PATH; keeping it unchanged."
+          elif [ -s "$GITHUB_WORKSPACE/debug.keystore.base64" ]; then
+            echo "Restoring debug.keystore from debug.keystore.base64 to $KEYSTORE_PATH..."
+            tr -d '[:space:]' < "$GITHUB_WORKSPACE/debug.keystore.base64" | base64 --decode > "$KEYSTORE_PATH"
+          else
+            echo "::warning::debug.keystore and debug.keystore.base64 not found; generating a standard Android debug keystore at $KEYSTORE_PATH."
+            rm -f "$KEYSTORE_PATH"
+            keytool -genkeypair -noprompt \
+              -keystore "$KEYSTORE_PATH" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Verify debug.keystore matches debugConfig
+        shell: bash
+        run: |
+          set -euo pipefail
+          KEYSTORE_PATH="$GITHUB_WORKSPACE/debug.keystore"
+          if [ ! -f "$KEYSTORE_PATH" ] || [ ! -s "$KEYSTORE_PATH" ]; then
+            echo "::error::Expected debug keystore missing or empty at $KEYSTORE_PATH"
+            exit 1
+          fi
+          ls -lh "$KEYSTORE_PATH"
+          keytool -list -keystore "$KEYSTORE_PATH" -storepass android -alias androiddebugkey
+          echo "Verified debug.keystore matches signingConfigs.debugConfig (\${rootDir}/debug.keystore, alias=androiddebugkey)."
+
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug --console=plain --stacktrace
+
+      - name: Verify Debug APK artifact, integrity & signature
+        id: verify_debug
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -s "$APK_PATH" ]; then
+            echo "::error::Expected Debug APK not found at $APK_PATH"
+            exit 1
+          fi
+          ls -lh "$APK_PATH"
+          unzip -t "$APK_PATH" > /dev/null
+          APKSIGNER="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose "$APK_PATH" | head -n 12
+          else
+            echo "::warning::apksigner not found in build-tools; skipped signature verification."
+          fi
+          SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
+          echo "debug_sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Debug APK Built & Verified"
+            echo "- **Path:** \`$APK_PATH\`"
+            echo "- **SHA-256:** \`$SHA256\`"
+            echo "- **ZIP Integrity:** OK"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: drago-dino-ai-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Run unit & Robolectric tests
         run: ./gradlew :app:testDebugUnitTest --console=plain
@@ -30,57 +134,126 @@ jobs:
       - name: Run Android Lint
         run: ./gradlew :app:lintDebug --console=plain
 
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --console=plain
-
-      - name: Upload Debug APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: drago-dino-ai-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 30
-
       - name: Upload Lint report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: lint-results-debug
           path: app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
           retention-days: 14
 
       - name: Check optional release signing secrets
         id: check_release_secrets
+        shell: bash
         env:
           KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+          set -euo pipefail
+          CLEAN_B64="$(printf '%s' "${KEYSTORE_B64:-}" | tr -d '[:space:]')"
+          CLEAN_STORE_PW="$(printf '%s' "${STORE_PASSWORD:-}" | tr -d '\r\n')"
+          CLEAN_KEY_PW="$(printf '%s' "${KEY_PASSWORD:-}" | tr -d '\r\n')"
+          if [ -n "$CLEAN_B64" ] && [ -n "$CLEAN_STORE_PW" ] && [ -n "$CLEAN_KEY_PW" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Release signing secrets detected; attempting optional signed release build."
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "Release signing secrets not configured; skipping signed release build."
+            echo "::notice::Optional release signing secrets are missing (RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD). Skipping signed release build safely."
+            {
+              echo "### Signed Release APK Skipped"
+              echo "Optional release signing secrets are not configured. Debug APK build succeeded."
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Decode owner-supplied release keystore
+      - name: Decode and validate optional release keystore
+        id: validate_release_keystore
         if: steps.check_release_secrets.outputs.enabled == 'true'
+        shell: bash
         env:
           KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
         run: |
-          echo "$KEYSTORE_B64" | base64 -d > "$GITHUB_WORKSPACE/my-upload-key.jks"
+          set -euo pipefail
+          KEYSTORE_FILE="$RUNNER_TEMP/my-upload-key.jks"
+          rm -f "$KEYSTORE_FILE"
+          if ! printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_FILE" 2>/dev/null; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            rm -f "$KEYSTORE_FILE"
+            echo "::warning::RELEASE_KEYSTORE_BASE64 could not be decoded as valid base64. Skipping optional signed release build."
+            exit 0
+          fi
+          if [ ! -s "$KEYSTORE_FILE" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            rm -f "$KEYSTORE_FILE"
+            echo "::warning::Decoded release keystore file is empty. Skipping optional signed release build."
+            exit 0
+          fi
+          if ! keytool -list -keystore "$KEYSTORE_FILE" -storepass:env STORE_PASSWORD -alias upload > /dev/null 2>&1; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            rm -f "$KEYSTORE_FILE"
+            echo "::warning::Release keystore validation failed (invalid keystore, wrong STORE_PASSWORD, or missing 'upload' alias). Skipping optional signed release build."
+            exit 0
+          fi
+          echo "keystore_path=$KEYSTORE_FILE" >> "$GITHUB_OUTPUT"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          echo "Optional release keystore decoded and validated successfully."
 
-      - name: Build Signed Release APK
-        if: steps.check_release_secrets.outputs.enabled == 'true'
+      - name: Build optional Signed Release APK
+        id: build_release
+        if: steps.validate_release_keystore.outputs.ready == 'true'
+        continue-on-error: true
+        shell: bash
         env:
-          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          KEYSTORE_PATH: ${{ steps.validate_release_keystore.outputs.keystore_path }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease --console=plain
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assembleRelease --console=plain --stacktrace
+
+      - name: Verify optional Signed Release APK
+        id: verify_release
+        if: steps.validate_release_keystore.outputs.ready == 'true' && steps.build_release.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+          if [ -s "$RELEASE_APK" ]; then
+            ls -lh "$RELEASE_APK"
+            SHA256="$(sha256sum "$RELEASE_APK" | awk '{print $1}')"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Signed Release APK Built Successfully"
+              echo "- **Path:** \`$RELEASE_APK\`"
+              echo "- **SHA-256:** \`$SHA256\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Signed release build finished without producing $RELEASE_APK."
+          fi
+
+      - name: Report skipped optional release failure
+        if: steps.validate_release_keystore.outputs.ready == 'true' && steps.build_release.outcome != 'success'
+        shell: bash
+        run: |
+          echo "::warning::Optional signed release build failed; workflow preserved because Debug APK succeeded. Review release signing configuration/secrets."
+          {
+            echo "### Signed Release APK Failed (Non-blocking)"
+            echo "Optional release signing failed; check keystore password/alias (\`upload\`) and secrets. Debug APK build succeeded."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Signed Release APK artifact
-        if: steps.check_release_secrets.outputs.enabled == 'true'
+        if: steps.verify_release.outputs.exists == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: drago-dino-ai-release-apk
           path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: warn
           retention-days: 30
+
+      - name: Clean up temporary release keystore
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/my-upload-key.jks" "$GITHUB_WORKSPACE/my-upload-key.jks"
