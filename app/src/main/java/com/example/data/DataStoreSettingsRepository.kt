@@ -1,0 +1,91 @@
+package com.example.data
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.domain.SessionSettings
+import com.example.domain.SettingsRepository
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import java.io.IOException
+
+private val Context.dragoSettingsDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "drago_dino_settings",
+)
+
+class DataStoreSettingsRepository(
+    context: Context,
+) : SettingsRepository {
+
+    private val dataStore = context.applicationContext.dragoSettingsDataStore
+
+    override val settings: Flow<SessionSettings> = dataStore.data
+        .catch { ex ->
+            if (ex is IOException) emit(emptyPreferences()) else throw ex
+        }
+        .map { prefs -> readAndValidate(prefs) }
+
+    override suspend fun updateSettings(
+        transform: (SessionSettings) -> SessionSettings,
+    ): Result<SessionSettings> = runCatching {
+        val current = settings.first()
+        val (validated, _) = transform(current).validated()
+        dataStore.edit { prefs ->
+            write(prefs, validated)
+        }
+        validated
+    }
+
+    override suspend fun resetSettingsPreservingOnboarding(): Result<SessionSettings> = runCatching {
+        val current = settings.first()
+        val reset = SessionSettings(onboardingCompleted = current.onboardingCompleted)
+        dataStore.edit { prefs ->
+            write(prefs, reset)
+        }
+        reset
+    }
+
+    private fun readAndValidate(prefs: Preferences): SessionSettings {
+        val raw = SessionSettings(
+            detectionSensitivity = prefs[KEY_SENSITIVITY] ?: SessionSettings.DEFAULT_SENSITIVITY,
+            autoRestartEnabled = prefs[KEY_AUTO_RESTART] ?: false,
+            forceManualAssist = prefs[KEY_FORCE_MANUAL] ?: false,
+            minActionCooldownMs = prefs[KEY_MIN_COOLDOWN_MS] ?: SessionSettings.DEFAULT_COOLDOWN_MS,
+            soundEnabled = prefs[KEY_SOUND_ENABLED] ?: true,
+            hapticsEnabled = prefs[KEY_HAPTICS_ENABLED] ?: true,
+            reducedMotion = prefs[KEY_REDUCED_MOTION] ?: false,
+            onboardingCompleted = prefs[KEY_ONBOARDING_COMPLETED] ?: false,
+        )
+        return raw.validated().first
+    }
+
+    private fun write(prefs: androidx.datastore.preferences.core.MutablePreferences, s: SessionSettings) {
+        prefs[KEY_SENSITIVITY] = s.detectionSensitivity
+        prefs[KEY_AUTO_RESTART] = s.autoRestartEnabled
+        prefs[KEY_FORCE_MANUAL] = s.forceManualAssist
+        prefs[KEY_MIN_COOLDOWN_MS] = s.minActionCooldownMs
+        prefs[KEY_SOUND_ENABLED] = s.soundEnabled
+        prefs[KEY_HAPTICS_ENABLED] = s.hapticsEnabled
+        prefs[KEY_REDUCED_MOTION] = s.reducedMotion
+        prefs[KEY_ONBOARDING_COMPLETED] = s.onboardingCompleted
+    }
+
+    companion object {
+        private val KEY_SENSITIVITY = floatPreferencesKey("detection_sensitivity")
+        private val KEY_AUTO_RESTART = booleanPreferencesKey("auto_restart_enabled")
+        private val KEY_FORCE_MANUAL = booleanPreferencesKey("force_manual_assist")
+        private val KEY_MIN_COOLDOWN_MS = longPreferencesKey("min_action_cooldown_ms")
+        private val KEY_SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
+        private val KEY_HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
+        private val KEY_REDUCED_MOTION = booleanPreferencesKey("reduced_motion")
+        private val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+    }
+}

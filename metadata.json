@@ -1,0 +1,6 @@
+{
+  "name": "DRAGO DINO AI",
+  "description": "Offline-first Android computer-vision assistant designed to observe and control the original Chrome Dinosaur game with explicit user consent.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

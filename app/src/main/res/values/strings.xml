@@ -1,0 +1,241 @@
+<resources>
+    <string name="app_name">DRAGO DINO AI</string>
+    <string name="app_subtitle">Chrome Dino Control Assistant</string>
+
+    <!-- Accessibility Service -->
+    <string name="accessibility_service_label">DRAGO DINO AI Control</string>
+    <string name="accessibility_service_description">Detects when Chrome is in the foreground and sends tap or swipe gestures only during an active, user-started Chrome Dino session. Cannot read text, passwords, or window contents.</string>
+
+    <!-- Notification Channel & Persistent Service Notification -->
+    <string name="notification_channel_name">Active Control Session</string>
+    <string name="notification_channel_description">Shows when screen capture for Chrome Dino detection is active and provides an immediate Emergency Stop button.</string>
+    <string name="notification_title_running">DRAGO DINO AI — Active</string>
+    <string name="notification_title_paused">DRAGO DINO AI — Paused</string>
+    <string name="notification_title_waiting">DRAGO DINO AI — Waiting for Chrome</string>
+    <string name="notification_title_calibrating">DRAGO DINO AI — Calibrating</string>
+    <string name="notification_body_local">Processing frames locally in memory. No images are saved or uploaded.</string>
+    <string name="notification_action_stop">Emergency Stop</string>
+    <string name="notification_action_pause">Pause</string>
+    <string name="notification_action_resume">Resume</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_control">Control</string>
+    <string name="nav_history">History</string>
+    <string name="nav_settings">Settings</string>
+    <string name="nav_about">About</string>
+
+    <!-- Onboarding -->
+    <string name="onboarding_step_format">Step %1$d of %2$d</string>
+    <string name="onboarding_skip">Skip</string>
+    <string name="onboarding_back">Back</string>
+    <string name="onboarding_next">Continue</string>
+    <string name="onboarding_finish">Get Started</string>
+
+    <string name="onboarding_title_1">Local Vision Control</string>
+    <string name="onboarding_body_1">DRAGO DINO AI analyzes authorized screen frames in memory to help spot obstacles and send timed jump or duck gestures with strict safety limits.</string>
+
+    <string name="onboarding_title_2">Original Chrome Dino Only</string>
+    <string name="onboarding_body_2">This app does not include a Dino game clone, simulation, or prerecorded demo. Open Google Chrome separately and navigate to chrome://dino to use it.</string>
+
+    <string name="onboarding_title_3">Permissions &amp; Why</string>
+    <string name="onboarding_body_3">No permissions are requested now. When you choose to start a session, Android asks for screen capture consent (MediaProjection), optional notifications for Emergency Stop, and optional Accessibility control for tap/swipe gestures.</string>
+
+    <string name="onboarding_title_4">Strict Offline Privacy</string>
+    <string name="onboarding_body_4">No INTERNET permission, no account, no ads, no analytics, and no cloud uploads. Frames are processed briefly in RAM and discarded immediately.</string>
+
+    <string name="onboarding_title_5">Ready to Set Up</string>
+    <string name="onboarding_body_5">Review permissions on the Home screen, open Chrome Dino in portrait or landscape, and keep Emergency Stop accessible at all times. Automation stays paused whenever detection confidence is low.</string>
+
+    <!-- Engine / Session Status Labels -->
+    <string name="status_idle">Ready</string>
+    <string name="status_permission_needed">Permission needed</string>
+    <string name="status_chrome_not_detected">Chrome not detected</string>
+    <string name="status_waiting_for_chrome">Waiting for Chrome</string>
+    <string name="status_checking_permissions">Checking permissions</string>
+    <string name="status_calibrating">Calibrating</string>
+    <string name="status_ready">Ready</string>
+    <string name="status_running">Running</string>
+    <string name="status_paused">Paused</string>
+    <string name="status_game_over">Game over detected</string>
+    <string name="status_stopping">Stopping</string>
+    <string name="status_error">Error</string>
+
+    <!-- Home Screen -->
+    <string name="home_primary_open_control">Open Control</string>
+    <string name="home_primary_grant_permissions">Review Permissions</string>
+    <string name="home_primary_install_chrome">Chrome Required</string>
+    <string name="home_primary_stop">Stop Session</string>
+    <string name="home_summary_title">System Readiness</string>
+    <string name="home_perm_chrome">Chrome browser</string>
+    <string name="home_perm_accessibility">Accessibility gesture service</string>
+    <string name="home_perm_projection">Screen capture consent</string>
+    <string name="home_perm_notifications">Session notifications</string>
+    <string name="home_state_installed">Installed</string>
+    <string name="home_state_missing">Not installed</string>
+    <string name="home_state_enabled">Enabled</string>
+    <string name="home_state_disabled">Disabled</string>
+    <string name="home_state_granted">Granted</string>
+    <string name="home_state_per_session">Requested on Start</string>
+    <string name="home_state_optional_off">Optional (Off)</string>
+    <string name="home_state_active">Active</string>
+    <string name="home_guide_title">How to Launch Original Chrome Dino</string>
+    <string name="home_guide_step_1">1. Open Google Chrome separately on your phone.</string>
+    <string name="home_guide_step_2">2. Visit chrome://dino in the address bar (or disconnect network on any page).</string>
+    <string name="home_guide_step_3">3. Return here, go to Control, and tap Start to authorize screen capture.</string>
+    <string name="home_open_chrome_button">Open Chrome</string>
+    <string name="home_enable_accessibility">Enable</string>
+    <string name="home_allow_notifications">Allow</string>
+    <string name="home_disclaimer">Honest note: No app can guarantee zero errors across every phone or Chrome update. If Chrome blocks gestures or detection confidence is low, automation pauses safely and manual-assist mode remains available.</string>
+    <string name="home_hero_cd">Illustration of an offline computer vision calibration frame scanning a geometric dinosaur horizon</string>
+    <string name="home_chrome_launch_failed">Could not open Chrome automatically. Please open it from your launcher.</string>
+
+    <!-- Control Screen -->
+    <string name="control_title">Session Control</string>
+    <string name="control_confidence_label">Detection confidence</string>
+    <string name="control_confidence_unavailable">No frame yet</string>
+    <string name="control_last_event_label">Last event</string>
+    <string name="control_last_event_none">Idle — no session active</string>
+    <string name="control_mode_label">Control mode</string>
+    <string name="control_mode_auto">Assisted Gesture Control</string>
+    <string name="control_mode_manual">Manual-Assist (Observe Only)</string>
+    <string name="control_mode_manual_desc">Detects obstacles locally without sending gestures. Recommended if Accessibility is off or restricted by Chrome.</string>
+    <string name="control_start">Start</string>
+    <string name="control_pause">Pause</string>
+    <string name="control_resume">Resume</string>
+    <string name="control_stop">Stop</string>
+    <string name="control_emergency_stop">EMERGENCY STOP</string>
+    <string name="control_prereq_title">Prerequisites</string>
+    <string name="control_prereq_blocked">Start is disabled until Chrome is installed and no blocking error is active.</string>
+    <string name="control_prereq_manual_hint">Accessibility is disabled. Start will run in Manual-Assist (observe-only) mode until you enable Accessibility in Android Settings.</string>
+    <string name="control_vision_telemetry">Vision Pipeline</string>
+    <string name="control_game_detected">Game frame</string>
+    <string name="control_dino_detected">Dino region</string>
+    <string name="control_obstacles">Obstacles</string>
+    <string name="control_yes">Detected</string>
+    <string name="control_no">Not seen</string>
+    <string name="control_unknown">Unknown</string>
+    <string name="control_diag_reason_label">Detector status</string>
+    <string name="control_copy_diagnostics">Copy diagnostics</string>
+    <string name="control_diagnostics_copied">Diagnostics copied (no images or personal data included).</string>
+    <string name="control_consent_title">Authorize Screen Capture</string>
+    <string name="control_consent_body">Android will ask for permission to capture your screen during this session. Frames stay in RAM for local Chrome Dino detection only and are never saved or uploaded.</string>
+    <string name="control_consent_confirm">Continue to System Prompt</string>
+    <string name="control_consent_cancel">Cancel</string>
+    <string name="control_stop_confirm_title">End Active Session?</string>
+    <string name="control_stop_confirm_body">Stopping releases screen capture resources immediately and records a local session summary.</string>
+    <string name="control_stop_confirm_yes">Stop Session</string>
+    <string name="control_action_jump_now">Manual Jump Hint</string>
+    <string name="control_session_elapsed">Session duration</string>
+    <string name="control_frames_analyzed">Frames analyzed</string>
+    <string name="control_gestures_sent">Gestures sent</string>
+    <string name="control_dismiss_error">Dismiss</string>
+
+    <!-- History Screen -->
+    <string name="history_title">Session History</string>
+    <string name="history_subtitle">Stored locally on this device only</string>
+    <string name="history_clear">Clear History</string>
+    <string name="history_clear_confirm_title">Clear all session history?</string>
+    <string name="history_clear_confirm_body">This permanently removes all locally saved session records. Your app settings will stay unchanged.</string>
+    <string name="history_clear_confirm_yes">Clear</string>
+    <string name="history_cancel">Cancel</string>
+    <string name="history_empty_title">No sessions recorded yet</string>
+    <string name="history_empty_body">Real session summaries appear here after you start and stop a Chrome Dino control session.</string>
+    <string name="history_empty_cd">Minimal logbook illustration indicating empty session history</string>
+    <string name="history_score_unverified">Score: Not verified</string>
+    <string name="history_score_value">Detected score: %1$d</string>
+    <string name="history_duration_format">Duration: %1$s</string>
+    <string name="history_mode_auto">Assisted</string>
+    <string name="history_mode_manual">Manual-Assist</string>
+    <string name="history_error_title">Local storage unavailable</string>
+    <string name="history_retry">Retry</string>
+    <string name="history_cleared_snackbar">Session history cleared</string>
+    <string name="history_outcome_stopped">Stopped by user</string>
+    <string name="history_outcome_game_over">Game over</string>
+    <string name="history_outcome_permission_revoked">Capture revoked</string>
+    <string name="history_outcome_error">Ended with error</string>
+    <string name="history_outcome_chrome_lost">Chrome lost focus</string>
+
+    <!-- Settings Screen -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_section_detection">Detection &amp; Safety</string>
+    <string name="settings_sensitivity_label">Detection sensitivity</string>
+    <string name="settings_sensitivity_desc">Higher values detect lower-contrast obstacles but require more caution against false positives. Default: 0.60</string>
+    <string name="settings_auto_restart_label">Automatic restart on Game Over</string>
+    <string name="settings_auto_restart_desc">Off by default. When enabled, sends a single tap only after sustained Game Over detection while Chrome stays active.</string>
+    <string name="settings_manual_assist_label">Force Manual-Assist mode</string>
+    <string name="settings_manual_assist_desc">Observe and report detections without dispatching any touch gestures.</string>
+    <string name="settings_min_cooldown_label">Minimum action cooldown (ms)</string>
+    <string name="settings_min_cooldown_desc">Safety gap between gestures to prevent rapid loops. Valid range: 180–900 ms.</string>
+
+    <string name="settings_section_feedback">Feedback &amp; Comfort</string>
+    <string name="settings_sound_label">Sound alerts</string>
+    <string name="settings_sound_desc">Short subtle audio cues for state changes and manual-assist warnings.</string>
+    <string name="settings_haptics_label">Haptic feedback</string>
+    <string name="settings_haptics_desc">Brief vibration confirmation on Pause, Stop, and detected Game Over.</string>
+    <string name="settings_reduced_motion_label">Reduced motion</string>
+    <string name="settings_reduced_motion_desc">Minimize UI transition animations for accessibility and battery savings.</string>
+
+    <string name="settings_section_permissions">Permissions &amp; Privacy</string>
+    <string name="settings_manage_accessibility">Open Accessibility Settings</string>
+    <string name="settings_manage_notifications">Open Notification Settings</string>
+    <string name="settings_manage_app_info">Open Android App Info</string>
+    <string name="settings_privacy_summary">All frame processing stays in RAM and is discarded immediately. No screenshots, recordings, accounts, or network permissions exist in this app.</string>
+
+    <string name="settings_section_maintenance">Maintenance</string>
+    <string name="settings_reset_button">Reset Settings Only</string>
+    <string name="settings_reset_desc">Restores default detection and feedback preferences. Session history is preserved.</string>
+    <string name="settings_reset_confirm_title">Reset settings to defaults?</string>
+    <string name="settings_reset_confirm_body">Only your preferences will reset. Saved session history will NOT be erased.</string>
+    <string name="settings_reset_confirm_yes">Reset Settings</string>
+    <string name="settings_reset_done">Settings restored to defaults</string>
+    <string name="settings_replay_onboarding">Replay Onboarding Guide</string>
+
+    <!-- About Screen -->
+    <string name="about_title">About &amp; Privacy</string>
+    <string name="about_version_label">App version</string>
+    <string name="about_package_label">Package ID</string>
+    <string name="about_build_type_label">Build type</string>
+    <string name="about_target_label">Compile / Target / Min SDK</string>
+    <string name="about_separate_title">Chrome Is a Separate App</string>
+    <string name="about_separate_body">DRAGO DINO AI is an independent local control assistant. It does not include, modify, or replace Google Chrome or the original Chrome Dinosaur game.</string>
+    <string name="about_privacy_title">Privacy &amp; Data Handling</string>
+    <string name="about_privacy_body">• No INTERNET permission in the manifest.\n• Zero analytics, ads, trackers, or cloud accounts.\n• Screen frames exist briefly in memory during active sessions and are never written to disk.\n• Only settings (DataStore) and session summaries (Room) are stored privately on this device.\n• You can revoke Accessibility or stop capture at any time.</string>
+    <string name="about_limitations_title">Known Technical Limitations</string>
+    <string name="about_limitations_body">• Chrome rendering, display cutouts, dark/light inversions, and high-speed night transitions can reduce vision confidence.\n• Android 14–16 MediaProjection consent expires per session and cannot be reused silently.\n• On Infinix/XOS or aggressive battery-saving ROMs, background service limits may interrupt capture unless exempted by the user.\n• When confidence drops below threshold, the assistant pauses instead of guessing.</string>
+    <string name="about_licenses_title">Open-Source Notices</string>
+    <string name="about_licenses_body">Built with Kotlin, Jetpack Compose, Material 3, AndroidX Lifecycle, Navigation, Room, DataStore, Coil, and Google Fonts (Space Grotesk, Inter, JetBrains Mono — OFL 1.1).</string>
+
+    <!-- Centralized Typed Error Messages -->
+    <string name="error_code_prefix">Diagnostic code: %1$s</string>
+    <string name="error_missing_permission_msg">A required permission is not active yet.</string>
+    <string name="error_missing_permission_next">Enable the requested permission or switch to Manual-Assist mode.</string>
+    <string name="error_permission_denied_msg">Permission consent was denied.</string>
+    <string name="error_permission_denied_next">No capture started. Tap Start again when you are ready to approve.</string>
+    <string name="error_permission_revoked_msg">Screen capture permission was revoked by Android.</string>
+    <string name="error_permission_revoked_next">Session stopped safely. Tap Start to authorize a new session.</string>
+    <string name="error_chrome_unavailable_msg">Google Chrome was not detected on this device.</string>
+    <string name="error_chrome_unavailable_next">Install Chrome separately and open chrome://dino before starting.</string>
+    <string name="error_game_not_detected_msg">Unable to reliably detect the Chrome Dino game on screen.</string>
+    <string name="error_game_not_detected_next">Make sure chrome://dino is open without overlays or popups blocking the horizon line.</string>
+    <string name="error_calibration_failed_msg">Could not calibrate the Dino ground line from recent frames.</string>
+    <string name="error_calibration_failed_next">Center the game in view and tap Resume to try calibrating again.</string>
+    <string name="error_stale_frame_msg">Incoming capture frames stopped updating or became stale.</string>
+    <string name="error_stale_frame_next">Automation paused safely. Return to Chrome or restart the session.</string>
+    <string name="error_capture_interrupted_msg">The screen capture session was interrupted.</string>
+    <string name="error_capture_interrupted_next">Resources were released. Tap Start to begin a fresh capture session.</string>
+    <string name="error_service_disconnected_msg">The Accessibility gesture service disconnected.</string>
+    <string name="error_service_disconnected_next">Re-enable DRAGO DINO AI in Android Accessibility Settings or use Manual-Assist.</string>
+    <string name="error_unsupported_android_msg">This Android configuration restricted a capture or gesture operation.</string>
+    <string name="error_unsupported_android_next">Use Manual-Assist mode and check Android battery or Accessibility restrictions.</string>
+    <string name="error_storage_unavailable_msg">Local session storage is temporarily unavailable.</string>
+    <string name="error_storage_unavailable_next">Try again or clear corrupted local history from the History screen.</string>
+    <string name="error_db_migration_msg">Local history database required safe recovery.</string>
+    <string name="error_db_migration_next">Session history was reset safely so the app can continue running.</string>
+    <string name="error_low_memory_msg">Device memory is low during frame analysis.</string>
+    <string name="error_low_memory_next">Capture stopped safely to keep your phone responsive.</string>
+    <string name="error_invalid_config_msg">One or more settings values were out of the safe range.</string>
+    <string name="error_invalid_config_next">Settings were clamped to safe defaults. Review Settings if needed.</string>
+    <string name="error_internal_msg">An unexpected internal error stopped the operation safely.</string>
+    <string name="error_internal_next">Copy diagnostics and restart the session.</string>
+</resources>
