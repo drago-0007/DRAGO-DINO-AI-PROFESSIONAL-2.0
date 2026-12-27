@@ -50,8 +50,11 @@ Only one workflow file existed in `.github/workflows/`:
 - Old order: `assembleDebug -> verify -> upload APK -> test -> lint -> release`.
 - New order: `Repo validation -> Environment validation -> Dependency validation -> Static analysis -> Unit tests -> Android Lint -> Clean Debug build -> APK verification (package/ZIP/signature/no-INTERNET/SHA-256) -> Artifact upload -> Final 10-stage status gate -> Separate release-pipeline job`.
 
-## 10. Required Corrections Implemented
-- Rebuilt `.github/workflows/android-build.yml` with separate `debug-pipeline` (10 explicit stages + status summary gate) and `release-pipeline` (`needs: debug-pipeline`, never breaks Debug when secrets are absent, never hides release failure when secrets are provided, always deletes temp keystore).
-- Added commit- and run-stamped artifact names (`drago-dino-ai-debug-apk-<short_sha>-<run_id>`, `drago-dino-ai-reports-<short_sha>-<run_id>`, `drago-dino-ai-release-apk-<sha>-<run_id>`).
-- Verified workflow syntax (`0` tabs, all step IDs valid), Stage 3 dynamic-version check, Gradle dependency resolution, and controlled `/tmp` failure-path analyzer tests.
+## 10. Final Corrections Implemented (Stages 12–14)
+- Replaced `.github/workflows/android-build.yml` (deleted) with two independent, strict-failure workflows:
+  - **`.github/workflows/android-debug.yml`** — 11-stage continuous Debug CI (`push`/`pull_request` to `main` + `workflow_dispatch`), zero production secrets, zero `|| true` / swallowed errors, Python dynamic/`SNAPSHOT` audit across `libs.versions.toml` + `*.gradle.kts`, true `:app:clean :app:testDebugUnitTest`, corrected AGP Lint report paths (`app/build/reports/lint-results-debug.{html,txt,xml}`), `INTERNET` and `SYSTEM_ALERT_WINDOW` prohibition, XML test/lint counts via `env:` in Stage 11 status gate.
+  - **`.github/workflows/android-release.yml`** — independent approval-gated Signed Release CD (`workflow_dispatch` with `confirm_release=true` + `v*` tags), safe skip when secrets are absent, `storepass:env`, unconditional temp keystore cleanup (`if: always()`).
+- Hardened `tools/build_and_verify.sh` with `--clean`, XML & dependency pinning audits, Lint XML error gate, and permission prohibitions mirroring `android-debug.yml`.
+- Verified locally with `bash tools/build_and_verify.sh --clean` (9/9 stages **PASS**, 36/36 tests, 0 Lint errors / 53 warnings, 0 analyzer errors, verified APK SHA-256 `cfdc97c2e9b16e5d835f588b9dde7915f61069e4d7410163cf366fa9386e8092`).
+- See `FINAL_CI_CD_REPORT.md` for the full 17-row status table and GitHub upload steps.
 - **Limitation**: No Git repository / GitHub remote exists in this container, so remote workflow runs and branch-protection configuration must be completed on GitHub after pushing these files.

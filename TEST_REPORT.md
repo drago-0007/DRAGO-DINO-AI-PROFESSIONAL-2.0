@@ -5,19 +5,19 @@ All results below reflect commands actually executed in the cloud build containe
 ## 1. Automated Verification Summary
 | Check | Command | Result | Details |
 | --- | --- | --- | --- |
-| Static Project Analyzer | `python3 tools/project_analyzer.py --root .` | **PASS** | 103 files scanned (`27` main kt, `8` test kt, `18` main xml); **0 errors, 0 warnings**; 0 duplicate declarations; 0 layer violations; 0 unresolved resources; 0 legacy dino logo references; `INTERNET` permission absent. |
+| Static Project Analyzer | `python3 tools/project_analyzer.py --root .` | **PASS** | 114 files scanned (`27` main kt, `8` test kt, `18` main xml); **0 errors, 0 warnings**; 0 duplicate declarations; 0 layer violations; 0 unresolved resources; 0 legacy dino logo references; `INTERNET` permission absent. |
 | Analyzer Failure-Path Tests (`/tmp`) | Python temporary-copy tests (4 cases) | **PASS** | Valid copy -> exit `0`; injected `INTERNET` -> exit `1`; injected legacy logo -> exit `1`; deleted branding asset -> exit `1`. |
-| Workflow YAML Structural Check | Python check (0 tabs, step IDs) | **PASS** | Both `debug-pipeline` and `release-pipeline` jobs valid; all 15 step IDs referenced cleanly. |
-| Dependency Validation (Stage 3) | `./gradlew :app:dependencies --configuration debugRuntimeClasspath --console=plain` | **PASS** | Exit `0` (1000 lines, 0 unresolved, 0 dynamic/`SNAPSHOT` versions). |
-| Full Build & Verify Pipeline | `bash tools/build_and_verify.sh` | **PASS** | All 8 stages completed with exit code `0`. |
+| Workflow Structural Check | Python check (0 tabs, no `\|\| true`, step IDs, `bash -n`) | **PARTIAL** | `android-debug.yml` (13 bash blocks, 12 step IDs) and `android-release.yml` (6 bash blocks, 5 step IDs) passed all structural checks; **PyYAML not installed locally**. |
+| Dependency Validation (Stage 3) | `./gradlew :app:dependencies --configuration debugRuntimeClasspath --console=plain` | **PASS** | Exit `0` (1000 lines, 0 unresolved, 0 dynamic/`SNAPSHOT` versions across 4 build/catalog files). |
+| Full Clean Build & Verify Pipeline | `bash tools/build_and_verify.sh --clean` | **PASS** | All 9 stages completed with exit code `0`. |
 | Unit & Robolectric Tests (SDK 36) | `./gradlew :app:testDebugUnitTest --console=plain` | **PASS** | **36/36 passed**, 0 failed, 0 errors, 0 skipped. |
-| Android Lint (`lintDebug`) | `./gradlew :app:lintDebug --console=plain` | **PASS** | **0 errors, 53 warnings** (reviewed below). |
-| Debug APK Packaging | `./gradlew :app:assembleDebug --console=plain` | **PASS** | `app/build/outputs/apk/debug/app-debug.apk` (`22M`). |
+| Android Lint (`lintDebug`) | `./gradlew :app:lintDebug --console=plain` | **PASS** | **0 errors, 53 warnings** (reviewed below; reports at `app/build/reports/lint-results-debug.{html,txt,xml}`). |
+| Debug APK Packaging | `./gradlew :app:assembleDebug --console=plain` | **PASS** | `app/build/outputs/apk/debug/app-debug.apk` (`22M`, `22140491` bytes). |
 | APK ZIP Integrity | `unzip -t app/build/outputs/apk/debug/app-debug.apk` | **PASS** | No errors detected in compressed data. |
 | APK Manifest Audit | `aapt2 dump badging` | **PASS** | `com.drago.dinoai` v1.0 (`versionCode=1`), `targetSdk=37`, label `DRAGO DINO AI`, **no `INTERNET` permission**, **no `SYSTEM_ALERT_WINDOW` permission**. |
 | APK Signature Check | `apksigner verify --verbose` | **PASS** | Verified (APK Signature Scheme v2: `true`, 1 debug signer). |
 | Signed Release APK | Owner keystore check | **BLOCKED** | Owner release keystore (`my-upload-key.jks`), `STORE_PASSWORD`, and `KEY_PASSWORD` are not available in this container. |
-| GitHub Actions Remote Run & Branch Protection | N/A | **NOT RUN** | `/app/applet` is not a Git repository; no remote push/admin access from container. |
+| GitHub Actions Remote Run & Branch Protection | N/A | **NOT TESTED** | `/app/applet` is not a Git repository; no remote push/admin access from container. |
 | Connected / Instrumented UI Tests | N/A | **NOT TESTED** | No Android emulator or ADB available in container. |
 | Physical Device Test (**Infinix X6857B, Android 16**) | N/A | **NOT TESTED** | Requires installing the APK on physical hardware and testing against live `chrome://dino`. |
 

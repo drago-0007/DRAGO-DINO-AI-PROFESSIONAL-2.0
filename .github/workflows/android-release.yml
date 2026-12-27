@@ -1,0 +1,247 @@
+name: Android Signed Release CD
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_release:
+        description: "Confirm building a production signed Release APK (requires repo secrets)"
+        type: boolean
+        required: true
+        default: false
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  EXPECTED_PACKAGE: com.drago.dinoai
+  JAVA_VERSION: '21'
+  EXPECTED_BUILD_TOOLS: '36.0.0'
+  TARGET_PLATFORM: 'platforms;android-37.0'
+  TARGET_BUILD_TOOLS: 'build-tools;37.0.0'
+  RELEASE_KEY_ALIAS: upload
+
+jobs:
+  release-cd:
+    name: Build & Verify Signed Release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare release metadata
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${GITHUB_SHA::7}"
+          mkdir -p ci-release
+          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          echo "artifact_suffix=${SHORT_SHA}-${GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
+          echo "Ref: $GITHUB_REF | Commit: $GITHUB_SHA | Run: $GITHUB_RUN_ID"
+
+      - name: Guard — Verify release approval & signing secrets
+        id: guard
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.confirm_release }}" != "true" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Manual release run skipped because confirm_release was not set to true."
+            {
+              echo "### Signed Release CD — Skipped"
+              echo "Manual dispatch ran with \`confirm_release=false\`. Re-run with \`confirm_release=true\` to build a signed release APK."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          CLEAN_B64="$(printf '%s' "${KEYSTORE_B64:-}" | tr -d '[:space:]')"
+          CLEAN_STORE_PW="$(printf '%s' "${STORE_PASSWORD:-}" | tr -d '\r\n')"
+          CLEAN_KEY_PW="$(printf '%s' "${KEY_PASSWORD:-}" | tr -d '\r\n')"
+
+          if [ -z "$CLEAN_B64" ] || [ -z "$CLEAN_STORE_PW" ] || [ -z "$CLEAN_KEY_PW" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Release signing secrets unavailable (RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD). Release skipped safely with no fake signature."
+            {
+              echo "### Signed Release CD — Blocked / Skipped"
+              echo "One or more required GitHub Secrets are not configured:"
+              echo "- \`RELEASE_KEYSTORE_BASE64\`"
+              echo "- \`STORE_PASSWORD\`"
+              echo "- \`KEY_PASSWORD\`"
+              echo ""
+              echo "No fake signing key was generated. Debug CI remains unaffected."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          echo "Release approval and signing secrets verified as present."
+
+      - name: Set up JDK 21 (Temurin)
+        if: steps.guard.outputs.enabled == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Android SDK
+        if: steps.guard.outputs.enabled == 'true'
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle (read-only cache)
+        if: steps.guard.outputs.enabled == 'true'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+          cache-read-only: true
+
+      - name: Install required Android SDK packages
+        if: steps.guard.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -z "$SDK_DIR" ] || [ ! -d "$SDK_DIR" ]; then
+            echo "::error::ANDROID_SDK_ROOT / ANDROID_HOME is unavailable."
+            exit 1
+          fi
+          SDK_MANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDK_MANAGER" ]; then
+            if command -v sdkmanager > /dev/null 2>&1; then
+              SDK_MANAGER="$(command -v sdkmanager)"
+            else
+              echo "::error::sdkmanager executable not found."
+              exit 1
+            fi
+          fi
+          yes | "$SDK_MANAGER" --licenses > /dev/null
+          "$SDK_MANAGER" "platform-tools" "build-tools;${EXPECTED_BUILD_TOOLS}" "${TARGET_PLATFORM}" "${TARGET_BUILD_TOOLS}"
+
+      - name: Decode & validate release keystore
+        id: keystore
+        if: steps.guard.outputs.enabled == 'true'
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_FILE="$RUNNER_TEMP/my-upload-key.jks"
+          rm -f "$KEYSTORE_FILE"
+          printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_FILE"
+          if [ ! -s "$KEYSTORE_FILE" ]; then
+            echo "::error::Decoded release keystore is empty."
+            exit 1
+          fi
+          keytool -list -keystore "$KEYSTORE_FILE" -storepass:env STORE_PASSWORD -alias "$RELEASE_KEY_ALIAS" > /dev/null
+          echo "keystore_path=$KEYSTORE_FILE" >> "$GITHUB_OUTPUT"
+          echo "Validated release keystore alias '$RELEASE_KEY_ALIAS'."
+
+      - name: Clean & assemble Signed Release APK
+        id: build_release
+        if: steps.keystore.outcome == 'success'
+        shell: bash
+        env:
+          KEYSTORE_PATH: ${{ steps.keystore.outputs.keystore_path }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew :app:clean :app:assembleRelease --console=plain --stacktrace
+
+      - name: Verify Signed Release APK
+        id: verify_release
+        if: steps.build_release.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -s "$RELEASE_APK" ]; then
+            echo "::error::Expected signed release APK not found at $RELEASE_APK"
+            exit 1
+          fi
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          BUILD_TOOLS_DIR="$(find "$SDK_DIR/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          AAPT2="$BUILD_TOOLS_DIR/aapt2"
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+
+          unzip -t "$RELEASE_APK" > /dev/null
+          BADGING="$("$AAPT2" dump badging "$RELEASE_APK")"
+          ACTUAL_PKG="$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
+          VERSION_CODE="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")"
+          VERSION_NAME="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
+          TARGET_SDK="$(printf '%s\n' "$BADGING" | sed -n "s/^targetSdkVersion:'\([^']*\)'.*/\1/p")"
+
+          if [ "$ACTUAL_PKG" != "$EXPECTED_PACKAGE" ]; then
+            echo "::error::Release APK package mismatch! Expected=$EXPECTED_PACKAGE, Actual=$ACTUAL_PKG"
+            exit 1
+          fi
+          if printf '%s\n' "$BADGING" | grep -q "android.permission.INTERNET"; then
+            echo "::error::Offline-first violation: android.permission.INTERNET found in release APK!"
+            exit 1
+          fi
+          if printf '%s\n' "$BADGING" | grep -q "android.permission.SYSTEM_ALERT_WINDOW"; then
+            echo "::error::Permission policy violation: android.permission.SYSTEM_ALERT_WINDOW found in release APK!"
+            exit 1
+          fi
+
+          "$APKSIGNER" verify --verbose "$RELEASE_APK" | tee ci-release/apksigner-release.txt
+
+          SHA256="$(sha256sum "$RELEASE_APK" | awk '{print $1}')"
+          SIZE_BYTES="$(stat -c%s "$RELEASE_APK")"
+          printf '%s  app-release.apk\n' "$SHA256" > ci-release/app-release.apk.sha256
+
+          cat > ci-release/release-metadata.json <<EOF
+          {
+            "workflow": "android-release.yml",
+            "ref": "$GITHUB_REF",
+            "commit": "$GITHUB_SHA",
+            "short_sha": "${{ steps.meta.outputs.short_sha }}",
+            "run_id": "$GITHUB_RUN_ID",
+            "package": "$ACTUAL_PKG",
+            "version_name": "$VERSION_NAME",
+            "version_code": "$VERSION_CODE",
+            "target_sdk": "$TARGET_SDK",
+            "apk_size_bytes": $SIZE_BYTES,
+            "apk_sha256": "$SHA256",
+            "built_at_utc": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          EOF
+
+          {
+            echo "### Signed Release APK Verified"
+            echo "- **Ref:** \`$GITHUB_REF\` | **Commit:** \`$GITHUB_SHA\`"
+            echo "- **Package:** \`$ACTUAL_PKG\` v\`$VERSION_NAME\` (\`$VERSION_CODE\`, targetSdk \`$TARGET_SDK\`)"
+            echo "- **SHA-256:** \`$SHA256\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Signed Release APK artifact
+        if: steps.verify_release.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: drago-dino-ai-release-apk-${{ steps.meta.outputs.artifact_suffix }}
+          path: |
+            app/build/outputs/apk/release/app-release.apk
+            ci-release/app-release.apk.sha256
+            ci-release/release-metadata.json
+            ci-release/apksigner-release.txt
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Clean up temporary release keystore
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/my-upload-key.jks" "$GITHUB_WORKSPACE/my-upload-key.jks"

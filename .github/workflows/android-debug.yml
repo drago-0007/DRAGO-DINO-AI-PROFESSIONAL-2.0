@@ -1,0 +1,498 @@
+name: Android Debug CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-debug-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  EXPECTED_PACKAGE: com.drago.dinoai
+  JAVA_VERSION: '21'
+  EXPECTED_BUILD_TOOLS: '36.0.0'
+  TARGET_PLATFORM: 'platforms;android-37.0'
+  TARGET_BUILD_TOOLS: 'build-tools;37.0.0'
+
+jobs:
+  debug-ci:
+    name: Verify, Test, Lint & Build Debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare CI metadata & artifact identifiers
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${GITHUB_SHA::7}"
+          mkdir -p ci-artifacts
+          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          echo "artifact_suffix=${SHORT_SHA}-${GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
+          echo "Commit: $GITHUB_SHA ($SHORT_SHA) | Run: $GITHUB_RUN_ID"
+
+      # ── Stage 1: Repository Validation ──────────────────────────────────────
+      - name: "Stage 1 — Repository validation"
+        id: stage1
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::group::Checking required project files"
+          REQUIRED_FILES=(
+            "settings.gradle.kts"
+            "build.gradle.kts"
+            "app/build.gradle.kts"
+            "gradle.properties"
+            "gradle/libs.versions.toml"
+            "gradle/wrapper/gradle-wrapper.properties"
+            "gradle/wrapper/gradle-wrapper.jar"
+            "gradlew"
+            "app/src/main/AndroidManifest.xml"
+            "tools/project_analyzer.py"
+            "tools/build_and_verify.sh"
+            ".github/workflows/android-debug.yml"
+            ".github/workflows/android-release.yml"
+          )
+          for f in "${REQUIRED_FILES[@]}"; do
+            if [ ! -s "$f" ]; then
+              echo "::error file=$f::Required project file missing or empty: $f"
+              exit 1
+            fi
+          done
+          echo "::endgroup::"
+
+          echo "::group::Checking XML & manifest well-formedness"
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          xml_files = sorted(Path("app/src/main").rglob("*.xml"))
+          if not xml_files:
+              raise SystemExit("No XML files found under app/src/main")
+          for xml_file in xml_files:
+              ET.parse(xml_file)
+          print(f"All {len(xml_files)} main XML files parsed cleanly.")
+          PY
+          echo "::endgroup::"
+
+          echo "::group::Checking for accidental secrets or private release keystores"
+          FORBIDDEN="$(find . -not -path './.git/*' -not -path './app/build/*' \( -name '*.jks' -o -name '*.p12' -o -name '.env' -o -name 'local.properties' \))"
+          if [ -n "$FORBIDDEN" ]; then
+            echo "::error::Forbidden secret/local files detected in repository: $FORBIDDEN"
+            exit 1
+          fi
+          echo "No private release keystores, .env, or local.properties detected."
+          echo "::endgroup::"
+
+          echo "::group::Checking for unexpected prebuilt APK outputs"
+          if [ -d "app/build/outputs/apk" ]; then
+            echo "::error::Tracked prebuilt APK directory found under app/build/outputs/apk"
+            exit 1
+          fi
+          echo "Repository validation passed."
+          echo "::endgroup::"
+
+      # ── Stage 2: Toolchain & Android SDK Validation ─────────────────────────
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle (branch-safe cache)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      - name: "Stage 2 — Toolchain & SDK validation"
+        id: stage2
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -z "$SDK_DIR" ] || [ ! -d "$SDK_DIR" ]; then
+            echo "::error::ANDROID_SDK_ROOT / ANDROID_HOME is unavailable."
+            exit 1
+          fi
+          SDK_MANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDK_MANAGER" ]; then
+            if command -v sdkmanager > /dev/null 2>&1; then
+              SDK_MANAGER="$(command -v sdkmanager)"
+            else
+              echo "::error::sdkmanager executable not found in Android SDK."
+              exit 1
+            fi
+          fi
+
+          yes | "$SDK_MANAGER" --licenses > /dev/null
+          "$SDK_MANAGER" "platform-tools" "build-tools;${EXPECTED_BUILD_TOOLS}" "${TARGET_PLATFORM}" "${TARGET_BUILD_TOOLS}"
+
+          echo "=== Runtime & Toolchain Versions ==="
+          java -version 2>&1
+          ./gradlew --version
+          echo "ANDROID_SDK_ROOT=$SDK_DIR"
+          ls -1 "$SDK_DIR/platforms" "$SDK_DIR/build-tools"
+          grep -E "^(agp|kotlin|googleDevtoolsKsp)\s*=" gradle/libs.versions.toml
+          echo "Toolchain & SDK validation passed."
+
+      # ── Stage 3: Dependency Reproducibility Audit ───────────────────────────
+      - name: "Stage 3 — Dependency audit"
+        id: stage3
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          violations = []
+          targets = [Path("gradle/libs.versions.toml")] + sorted(Path(".").rglob("*.gradle.kts"))
+          toml_pat = re.compile(r'=\s*"([^"]*)"')
+          gradle_dep_pat = re.compile(r'["\'][^"\'\s:]+:[^"\'\s:]+:([^"\'\s:]+)["\']')
+
+          for path in targets:
+              if "build/" in path.as_posix() or ".gradle/" in path.as_posix():
+                  continue
+              text = path.read_text(encoding="utf-8")
+              for lineno, line in enumerate(text.splitlines(), 1):
+                  stripped = line.strip()
+                  if stripped.startswith("//") or stripped.startswith("#"):
+                      continue
+                  if path.name == "libs.versions.toml":
+                      for m in toml_pat.finditer(line):
+                          val = m.group(1)
+                          if val == "+" or val.endswith(".+") or "latest." in val.lower() or "SNAPSHOT" in val.upper():
+                              violations.append(f"{path}:{lineno}: dynamic version '{val}'")
+                  else:
+                      for m in gradle_dep_pat.finditer(line):
+                          ver = m.group(1)
+                          if ver == "+" or ver.endswith(".+") or "latest." in ver.lower() or "SNAPSHOT" in ver.upper():
+                              violations.append(f"{path}:{lineno}: dynamic dependency '{m.group(0)}'")
+
+          if violations:
+              print("Dynamic/SNAPSHOT versions detected:")
+              for v in violations:
+                  print(f"  - {v}")
+              raise SystemExit(1)
+          print(f"Dependency version pinning clean across {len(targets)} build/catalog files.")
+          PY
+
+          ./gradlew :app:dependencies --configuration debugRuntimeClasspath --console=plain > ci-artifacts/dependencies-debug.txt
+          echo "Dependency graph resolved cleanly (saved ci-artifacts/dependencies-debug.txt)."
+
+      # ── Stage 4: Static Project Analysis ────────────────────────────────────
+      - name: "Stage 4 — Static project analysis"
+        id: stage4
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/project_analyzer.py --root . --output ci-artifacts/PROJECT_ANALYSIS.md
+
+      # ── Stage 5: Debug Keystore Restoration & Verification ──────────────────
+      - name: "Stage 5 — Restore & verify debug.keystore"
+        id: stage5
+        shell: bash
+        run: |
+          set -euo pipefail
+          KEYSTORE_PATH="$GITHUB_WORKSPACE/debug.keystore"
+          if [ -s "$KEYSTORE_PATH" ] && keytool -list -keystore "$KEYSTORE_PATH" -storepass android -alias androiddebugkey > /dev/null 2>&1; then
+            echo "Valid existing debug.keystore present; keeping unchanged."
+          elif [ -s "$GITHUB_WORKSPACE/debug.keystore.base64" ]; then
+            echo "Restoring debug.keystore from debug.keystore.base64..."
+            tr -d '[:space:]' < "$GITHUB_WORKSPACE/debug.keystore.base64" | base64 --decode > "$KEYSTORE_PATH"
+          else
+            echo "::warning::debug.keystore and debug.keystore.base64 missing; generating standard Android debug keystore."
+            rm -f "$KEYSTORE_PATH"
+            keytool -genkeypair -noprompt \
+              -keystore "$KEYSTORE_PATH" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          keytool -list -keystore "$KEYSTORE_PATH" -storepass android -alias androiddebugkey > /dev/null
+          echo "Verified debug.keystore matches debugConfig (alias=androiddebugkey)."
+
+      # ── Stage 6: Clean Build + Unit & Robolectric Tests ─────────────────────
+      - name: "Stage 6 — Clean + Unit & Robolectric tests"
+        id: stage6
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :app:clean :app:testDebugUnitTest --console=plain --stacktrace
+
+          TEST_XML_DIR="app/build/test-results/testDebugUnitTest"
+          TEST_HTML_DIR="app/build/reports/tests/testDebugUnitTest"
+          if [ ! -d "$TEST_XML_DIR" ]; then
+            echo "::error::Test XML directory missing: $TEST_XML_DIR"
+            exit 1
+          fi
+          mkdir -p ci-artifacts/test-results ci-artifacts/test-report
+          cp -r "$TEST_XML_DIR"/. ci-artifacts/test-results/
+          if [ -d "$TEST_HTML_DIR" ]; then
+            cp -r "$TEST_HTML_DIR"/. ci-artifacts/test-report/
+          fi
+
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          xml_files = sorted(Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml"))
+          if not xml_files:
+              raise SystemExit("No TEST-*.xml reports generated!")
+          tests = failures = errors = skipped = 0
+          for f in xml_files:
+              root = ET.parse(f).getroot()
+              tests += int(root.attrib.get("tests", 0))
+              failures += int(root.attrib.get("failures", 0))
+              errors += int(root.attrib.get("errors", 0))
+              skipped += int(root.attrib.get("skipped", 0))
+          if tests == 0:
+              raise SystemExit("Zero unit tests executed!")
+          print(f"tests_total={tests}")
+          print(f"tests_failures={failures}")
+          print(f"tests_errors={errors}")
+          print(f"tests_skipped={skipped}")
+          PY
+          echo "Unit & Robolectric tests passed."
+
+      - name: Preserve test diagnostics on failure
+        if: failure() && steps.stage6.outcome == 'failure'
+        shell: bash
+        run: |
+          mkdir -p ci-artifacts/test-results ci-artifacts/test-report
+          if [ -d "app/build/test-results/testDebugUnitTest" ]; then
+            cp -r app/build/test-results/testDebugUnitTest/. ci-artifacts/test-results/
+          fi
+          if [ -d "app/build/reports/tests/testDebugUnitTest" ]; then
+            cp -r app/build/reports/tests/testDebugUnitTest/. ci-artifacts/test-report/
+          fi
+          echo "::error::Unit/Robolectric tests failed. Review uploaded ci-artifacts/test-report."
+
+      # ── Stage 7: Android Lint ───────────────────────────────────────────────
+      - name: "Stage 7 — Android Lint"
+        id: stage7
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :app:lintDebug --console=plain
+
+          LINT_HTML="app/build/reports/lint-results-debug.html"
+          LINT_TXT="app/build/reports/lint-results-debug.txt"
+          LINT_XML="app/build/reports/lint-results-debug.xml"
+          for report in "$LINT_HTML" "$LINT_TXT" "$LINT_XML"; do
+            if [ ! -s "$report" ]; then
+              echo "::error::Expected Android Lint report missing or empty: $report"
+              exit 1
+            fi
+          done
+          mkdir -p ci-artifacts/lint
+          cp "$LINT_HTML" "$LINT_TXT" "$LINT_XML" ci-artifacts/lint/
+
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import xml.etree.ElementTree as ET
+          root = ET.parse("app/build/reports/lint-results-debug.xml").getroot()
+          issues = root.findall("issue")
+          errors = sum(1 for i in issues if i.attrib.get("severity") in ("Error", "Fatal"))
+          warnings = sum(1 for i in issues if i.attrib.get("severity") == "Warning")
+          print(f"lint_errors={errors}")
+          print(f"lint_warnings={warnings}")
+          PY
+          tail -n 3 "$LINT_TXT"
+
+      - name: Preserve lint diagnostics on failure
+        if: failure() && steps.stage7.outcome == 'failure'
+        shell: bash
+        run: |
+          mkdir -p ci-artifacts/lint
+          for report in app/build/reports/lint-results-debug.html app/build/reports/lint-results-debug.txt app/build/reports/lint-results-debug.xml; do
+            if [ -f "$report" ]; then
+              cp "$report" ci-artifacts/lint/
+            fi
+          done
+          echo "::error::Android Lint failed. Review uploaded ci-artifacts/lint."
+
+      # ── Stage 8: Assemble Debug APK ─────────────────────────────────────────
+      - name: "Stage 8 — Assemble Debug APK"
+        id: stage8
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assembleDebug --console=plain --stacktrace
+
+      # ── Stage 9: Verify Debug APK ───────────────────────────────────────────
+      - name: "Stage 9 — Verify Debug APK"
+        id: stage9
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -s "$APK_PATH" ]; then
+            echo "::error::Debug APK missing or empty at $APK_PATH"
+            exit 1
+          fi
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          BUILD_TOOLS_DIR="$(find "$SDK_DIR/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          AAPT2="$BUILD_TOOLS_DIR/aapt2"
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+          if [ ! -x "$AAPT2" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "::error::aapt2 or apksigner not found in $BUILD_TOOLS_DIR"
+            exit 1
+          fi
+
+          echo "=== ZIP Integrity ==="
+          unzip -t "$APK_PATH" > /dev/null
+
+          echo "=== Manifest & Package Audit ==="
+          BADGING="$("$AAPT2" dump badging "$APK_PATH")"
+          printf '%s\n' "$BADGING" | grep -E "^package:|sdkVersion:|targetSdkVersion:|uses-permission:|application-label:"
+          ACTUAL_PKG="$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
+          VERSION_CODE="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")"
+          VERSION_NAME="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
+          TARGET_SDK="$(printf '%s\n' "$BADGING" | sed -n "s/^targetSdkVersion:'\([^']*\)'.*/\1/p")"
+
+          if [ "$ACTUAL_PKG" != "$EXPECTED_PACKAGE" ]; then
+            echo "::error::Package mismatch! Expected=$EXPECTED_PACKAGE, Actual=$ACTUAL_PKG"
+            exit 1
+          fi
+          if printf '%s\n' "$BADGING" | grep -q "android.permission.INTERNET"; then
+            echo "::error::Offline-first violation: android.permission.INTERNET found in APK!"
+            exit 1
+          fi
+          if printf '%s\n' "$BADGING" | grep -q "android.permission.SYSTEM_ALERT_WINDOW"; then
+            echo "::error::Permission policy violation: android.permission.SYSTEM_ALERT_WINDOW found in APK!"
+            exit 1
+          fi
+
+          echo "=== Signature Verification ==="
+          "$APKSIGNER" verify --verbose "$APK_PATH" | tee ci-artifacts/apksigner-debug.txt
+
+          SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
+          SIZE_BYTES="$(stat -c%s "$APK_PATH")"
+          printf '%s  app-debug.apk\n' "$SHA256" > ci-artifacts/app-debug.apk.sha256
+
+          cat > ci-artifacts/build-metadata.json <<EOF
+          {
+            "workflow": "android-debug.yml",
+            "commit": "$GITHUB_SHA",
+            "short_sha": "${{ steps.meta.outputs.short_sha }}",
+            "run_id": "$GITHUB_RUN_ID",
+            "package": "$ACTUAL_PKG",
+            "version_name": "$VERSION_NAME",
+            "version_code": "$VERSION_CODE",
+            "target_sdk": "$TARGET_SDK",
+            "tests_total": ${{ steps.stage6.outputs.tests_total }},
+            "tests_failures": ${{ steps.stage6.outputs.tests_failures }},
+            "tests_errors": ${{ steps.stage6.outputs.tests_errors }},
+            "tests_skipped": ${{ steps.stage6.outputs.tests_skipped }},
+            "lint_errors": ${{ steps.stage7.outputs.lint_errors }},
+            "lint_warnings": ${{ steps.stage7.outputs.lint_warnings }},
+            "apk_size_bytes": $SIZE_BYTES,
+            "apk_sha256": "$SHA256",
+            "built_at_utc": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          EOF
+          echo "debug_sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "APK verification passed: $ACTUAL_PKG v$VERSION_NAME ($VERSION_CODE), SHA-256=$SHA256"
+
+      # ── Stage 10: Upload Artifacts ──────────────────────────────────────────
+      - name: "Stage 10a — Upload verified Debug APK"
+        id: stage10_apk
+        if: steps.stage9.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: drago-dino-ai-debug-apk-${{ steps.meta.outputs.artifact_suffix }}
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            ci-artifacts/app-debug.apk.sha256
+            ci-artifacts/build-metadata.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: "Stage 10b — Upload reports & diagnostics"
+        id: stage10_reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: drago-dino-ai-debug-reports-${{ steps.meta.outputs.artifact_suffix }}
+          path: ci-artifacts/
+          if-no-files-found: warn
+          retention-days: 14
+
+      # ── Stage 11: Final Mandatory Status Gate ───────────────────────────────
+      - name: "Stage 11 — Final pipeline status gate & summary"
+        if: always()
+        shell: bash
+        env:
+          TESTS_TOTAL: ${{ steps.stage6.outputs.tests_total }}
+          TESTS_FAILURES: ${{ steps.stage6.outputs.tests_failures }}
+          TESTS_ERRORS: ${{ steps.stage6.outputs.tests_errors }}
+          TESTS_SKIPPED: ${{ steps.stage6.outputs.tests_skipped }}
+          LINT_ERRORS: ${{ steps.stage7.outputs.lint_errors }}
+          LINT_WARNINGS: ${{ steps.stage7.outputs.lint_warnings }}
+          DEBUG_SHA256: ${{ steps.stage9.outputs.debug_sha256 }}
+          S1: ${{ steps.stage1.outcome }}
+          S2: ${{ steps.stage2.outcome }}
+          S3: ${{ steps.stage3.outcome }}
+          S4: ${{ steps.stage4.outcome }}
+          S5: ${{ steps.stage5.outcome }}
+          S6: ${{ steps.stage6.outcome }}
+          S7: ${{ steps.stage7.outcome }}
+          S8: ${{ steps.stage8.outcome }}
+          S9: ${{ steps.stage9.outcome }}
+          S10: ${{ steps.stage10_apk.outcome }}
+        run: |
+          set -euo pipefail
+          status_label() {
+            case "$1" in
+              success) echo "PASS" ;;
+              failure) echo "FAIL" ;;
+              cancelled) echo "CANCELLED" ;;
+              *) echo "SKIPPED" ;;
+            esac
+          }
+          {
+            echo "## DRAGO DINO AI — Debug CI Summary"
+            echo "- **Commit:** \`$GITHUB_SHA\` | **Run:** \`$GITHUB_RUN_ID\`"
+            echo "- **Tests:** \`${TESTS_TOTAL:-N/A}\` total, \`${TESTS_FAILURES:-N/A}\` failed, \`${TESTS_ERRORS:-N/A}\` errors, \`${TESTS_SKIPPED:-N/A}\` skipped"
+            echo "- **Lint:** \`${LINT_ERRORS:-N/A}\` errors, \`${LINT_WARNINGS:-N/A}\` warnings"
+            echo "- **Debug APK SHA-256:** \`${DEBUG_SHA256:-N/A}\`"
+            echo ""
+            echo "| Stage | Status |"
+            echo "| --- | --- |"
+            echo "| 1. Repository validation | **$(status_label "$S1")** |"
+            echo "| 2. Toolchain & SDK validation | **$(status_label "$S2")** |"
+            echo "| 3. Dependency audit | **$(status_label "$S3")** |"
+            echo "| 4. Static project analysis | **$(status_label "$S4")** |"
+            echo "| 5. Debug keystore verification | **$(status_label "$S5")** |"
+            echo "| 6. Clean + Unit & Robolectric tests | **$(status_label "$S6")** |"
+            echo "| 7. Android Lint | **$(status_label "$S7")** |"
+            echo "| 8. Assemble Debug APK | **$(status_label "$S8")** |"
+            echo "| 9. Verify Debug APK | **$(status_label "$S9")** |"
+            echo "| 10. Upload Debug APK artifact | **$(status_label "$S10")** |"
+            echo ""
+            echo "> Note: Automated CI passing does NOT replace physical-device verification on Infinix X6857B (Android 16) against live \`chrome://dino\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          for st in "$S1" "$S2" "$S3" "$S4" "$S5" "$S6" "$S7" "$S8" "$S9" "$S10"; do
+            if [ "$st" != "success" ]; then
+              echo "::error::Mandatory Debug CI stage did not succeed (status=$st)."
+              exit 1
+            fi
+          done
