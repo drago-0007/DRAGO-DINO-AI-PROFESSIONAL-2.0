@@ -16,19 +16,30 @@ import androidx.core.content.ContextCompat
 import com.example.domain.PermissionSnapshot
 import com.example.domain.PermissionStatusProvider
 
+enum class ChromeLaunchResult {
+    OPENED_DINO_INTENT,
+    OPENED_CHROME_HOME_ONLY,
+    CHROME_NOT_INSTALLED,
+    LAUNCH_FAILED,
+}
+
 class ChromePermissionProvider(
     private val context: Context,
 ) : PermissionStatusProvider {
 
     override fun snapshot(projectionActive: Boolean): PermissionSnapshot {
         val chromePkg = findInstalledChromePackage()
-        val accessibilityOn = isAccessibilityServiceEnabled() || DinoAccessibilityService.isConnected.value
+        val serviceBound = DinoAccessibilityService.isConnected.value
+        val accessibilitySettingOn = isAccessibilityServiceEnabled()
+        val accessibilityOn = accessibilitySettingOn || serviceBound
         val notifGranted = isNotificationPermissionGranted()
         val supportedLayout = isSupportedScreenLayout()
         return PermissionSnapshot(
             chromeInstalled = chromePkg != null,
             chromePackageName = chromePkg,
             accessibilityEnabled = accessibilityOn,
+            accessibilityConnected = serviceBound,
+            overlayPermissionGranted = canDrawOverlays(),
             notificationGranted = notifGranted,
             projectionActive = projectionActive,
             chromeInForeground = DinoAccessibilityService.isChromeForeground.value,
@@ -37,6 +48,8 @@ class ChromePermissionProvider(
             supportedScreenLayout = supportedLayout,
         )
     }
+
+    fun canDrawOverlays(): Boolean = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
 
     private fun isSupportedScreenLayout(): Boolean {
         val wm = context.getSystemService(WindowManager::class.java) ?: return true
@@ -98,6 +111,31 @@ class ChromePermissionProvider(
         }
     }
 
+    /**
+     * Attempts to launch Google Chrome directly at chrome://dino.
+     * Note: Chrome Mobile versions may block external apps from opening internal chrome:// URLs.
+     * Falls back to Chrome's main launcher activity and returns an honest ChromeLaunchResult.
+     */
+    fun openChromeDino(): ChromeLaunchResult {
+        val pkg = findInstalledChromePackage() ?: return ChromeLaunchResult.CHROME_NOT_INSTALLED
+        val dinoIntent = Intent(Intent.ACTION_VIEW, Uri.parse(CHROME_DINO_URL)).apply {
+            setPackage(pkg)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val openedDino = runCatching {
+            context.startActivity(dinoIntent)
+            true
+        }.getOrDefault(false)
+        if (openedDino) {
+            return ChromeLaunchResult.OPENED_DINO_INTENT
+        }
+        return if (openChrome()) {
+            ChromeLaunchResult.OPENED_CHROME_HOME_ONLY
+        } else {
+            ChromeLaunchResult.LAUNCH_FAILED
+        }
+    }
+
     fun openChrome(): Boolean {
         val pkg = findInstalledChromePackage() ?: return false
         return runCatching {
@@ -142,4 +180,8 @@ class ChromePermissionProvider(
         )
         true
     }.getOrDefault(false)
+
+    companion object {
+        const val CHROME_DINO_URL = "chrome://dino"
+    }
 }

@@ -60,6 +60,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.domain.AppError
 import com.example.domain.ErrorCode
+import com.example.platform.ChromeLaunchResult
 import com.example.platform.DinoAccessibilityService
 import com.example.platform.DinoCaptureService
 import com.example.presentation.HistoryScreen
@@ -123,9 +124,16 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
     val snapshot by viewModel.controlSnapshot.collectAsStateWithLifecycle()
     val permissions by viewModel.permissions.collectAsStateWithLifecycle()
     val historyState by viewModel.historyState.collectAsStateWithLifecycle()
+    val accessibilityConnected by DinoAccessibilityService.isConnected.collectAsStateWithLifecycle()
+    val accessibilityDisconnectReason by DinoAccessibilityService.lastDisconnectReason.collectAsStateWithLifecycle()
+    val overlayAttached by DinoAccessibilityService.overlayAttached.collectAsStateWithLifecycle()
+    val overlayError by DinoAccessibilityService.overlayError.collectAsStateWithLifecycle()
 
     val diagnosticsCopiedMessage = stringResource(R.string.control_diagnostics_copied)
     val chromeLaunchFailedMessage = stringResource(R.string.home_chrome_launch_failed)
+    val chromeDinoIntentSentMessage = stringResource(R.string.home_chrome_dino_intent_sent)
+    val chromeHomeFallbackMessage = stringResource(R.string.home_chrome_home_fallback)
+    val chromeMissingMessage = stringResource(R.string.error_chrome_unavailable_msg)
     val historyClearedMessage = stringResource(R.string.history_cleared_snackbar)
     val settingsResetMessage = stringResource(R.string.settings_reset_done)
 
@@ -221,7 +229,7 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
         viewModel.refreshPermissions()
     }
 
-    LaunchedEffect(snapshot.engineState) {
+    LaunchedEffect(snapshot.engineState, accessibilityConnected) {
         viewModel.refreshPermissions()
     }
 
@@ -239,22 +247,28 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
                         snapshot = snapshot,
                         permissions = permissions,
                         showDiagnostics = settings.showDiagnostics,
+                        floatingShortcutsEnabled = settings.floatingShortcutsEnabled,
+                        accessibilityDisconnectReason = accessibilityDisconnectReason,
+                        overlayAttached = overlayAttached,
+                        overlayError = overlayError,
                         onRequestStartSession = ::startProjectionRequest,
                         onPause = {
-                            DinoCaptureService.sendAction(context, DinoCaptureService.ACTION_PAUSE)
                             viewModel.coordinator.pauseSession("Paused by user")
                         },
                         onResume = {
-                            DinoCaptureService.sendAction(context, DinoCaptureService.ACTION_RESUME)
                             viewModel.coordinator.resumeSession()
                         },
                         onStop = ::stopSessionNormal,
                         onEmergencyStop = ::emergencyStop,
                         onOpenChrome = {
-                            if (!viewModel.permissionProvider.openChrome()) {
-                                scope.launch {
-                                    snackbarHostState.showSnackbar(chromeLaunchFailedMessage)
-                                }
+                            val message = when (viewModel.permissionProvider.openChromeDino()) {
+                                ChromeLaunchResult.OPENED_DINO_INTENT -> chromeDinoIntentSentMessage
+                                ChromeLaunchResult.OPENED_CHROME_HOME_ONLY -> chromeHomeFallbackMessage
+                                ChromeLaunchResult.CHROME_NOT_INSTALLED -> chromeMissingMessage
+                                ChromeLaunchResult.LAUNCH_FAILED -> chromeLaunchFailedMessage
+                            }
+                            scope.launch {
+                                snackbarHostState.showSnackbar(message)
                             }
                         },
                         onOpenAccessibilitySettings = { viewModel.permissionProvider.openAccessibilitySettings() },
@@ -293,6 +307,7 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
                         onHapticsChange = viewModel::updateHapticsEnabled,
                         onDarkThemeChange = viewModel::updateDarkTheme,
                         onShowDiagnosticsChange = viewModel::updateShowDiagnostics,
+                        onFloatingShortcutsChange = viewModel::updateFloatingShortcutsEnabled,
                         onOpenAccessibilitySettings = { viewModel.permissionProvider.openAccessibilitySettings() },
                         onClearHistory = {
                             viewModel.clearHistory()

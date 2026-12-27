@@ -1,7 +1,7 @@
 # Project Analyzer Report — DRAGO DINO AI PROFESSIONAL 2.0
 
 - **Workspace root**: `/app/applet`
-- **Project files scanned** (excluding build/cache dirs): **84**
+- **Project files scanned** (excluding build/cache dirs): **90**
 - **Main Kotlin files**: **26** | **Test Kotlin files**: **6** | **Main XML files**: **12**
 
 ## 1. Gradle & Build Configuration

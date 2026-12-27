@@ -56,6 +56,9 @@ class DinoSessionCoordinator(
     private val isChromeForegroundProvider: () -> Boolean = {
         DinoAccessibilityService.isChromeForeground.value
     },
+    private val isAccessibilityConnectedProvider: () -> Boolean = {
+        DinoAccessibilityService.isConnected.value
+    },
     private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -114,8 +117,8 @@ class DinoSessionCoordinator(
     }
 
     fun effectiveControlMode(currentSettings: SessionSettings = settings.value): ControlMode {
-        val perm = permissionProvider.snapshot(activeProjectionState)
-        return if (currentSettings.forceManualAssist || !perm.accessibilityEnabled) {
+        val accessibilityLive = isAccessibilityConnectedProvider()
+        return if (currentSettings.forceManualAssist || !accessibilityLive) {
             ControlMode.MANUAL_ASSIST
         } else {
             ControlMode.ASSISTED_GESTURE
@@ -150,6 +153,7 @@ class DinoSessionCoordinator(
                     controlMode = effectiveControlMode(),
                     lastEventMessage = "Checking permissions & readiness",
                     sessionStartedAtMs = clockMs(),
+                    lastSessionStopped = false,
                     diagnostics = DiagnosticsMetrics(recentErrorCodes = recentErrors.toList()),
                 )
             }
@@ -179,6 +183,7 @@ class DinoSessionCoordinator(
                         engineState = stateMachine.currentState,
                         controlMode = mode,
                         activeError = null,
+                        lastSessionStopped = false,
                         lastEventMessage = if (next == EngineState.WAITING_FOR_CHROME) {
                             "Switch to Chrome and open chrome://dino"
                         } else {
@@ -313,13 +318,18 @@ class DinoSessionCoordinator(
         error: AppError? = null,
         reasonMessage: String = "Session stopped safely",
     ) {
+        val wasActive = activeProjectionState || acceptingFrames.get() || _snapshot.value.isSessionActive
         acceptingFrames.set(false)
         activeProjectionState = false
         sessionGeneration.incrementAndGet()
         controllerProvider()?.cancelPendingGestures()
         scope.launch {
-            val recordToSave: SessionRecord?
+            var recordToSave: SessionRecord? = null
             stateLock.withLock {
+                if (!wasActive && stateMachine.currentState == EngineState.IDLE && error == null) {
+                    emergencyStopped.set(false)
+                    return@withLock
+                }
                 drainConflatedFrames()
                 val currentSnap = _snapshot.value
                 val startMs = currentSnap.sessionStartedAtMs
@@ -362,6 +372,7 @@ class DinoSessionCoordinator(
                     lastEventMessage = reasonMessage,
                     activeError = error,
                     sessionStartedAtMs = null,
+                    lastSessionStopped = error == null,
                     diagnostics = DiagnosticsMetrics(
                         droppedFrames = droppedFrameCounter.get(),
                         captureActive = false,
@@ -466,8 +477,13 @@ class DinoSessionCoordinator(
 
             when (detection.statusTag) {
                 DetectionStatusTag.GAME_ACTIVE -> {
+                    if (stateMachine.currentState == EngineState.WAITING_FOR_CHROME) {
+                        stateMachine.transitionTo(EngineState.CALIBRATING)
+                    }
+                    if (stateMachine.currentState == EngineState.CALIBRATING && calibration.isReady) {
+                        stateMachine.transitionTo(EngineState.READY)
+                    }
                     if (stateMachine.currentState in setOf(
-                            EngineState.WAITING_FOR_CHROME,
                             EngineState.CALIBRATING,
                             EngineState.READY,
                             EngineState.GAME_OVER,

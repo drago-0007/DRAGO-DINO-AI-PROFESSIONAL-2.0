@@ -181,6 +181,7 @@ class DinoSessionCoordinatorTest {
             feedbackManager = FeedbackManager(context),
             controllerProvider = { fakeController },
             isChromeForegroundProvider = { true },
+            isAccessibilityConnectedProvider = { true },
             clockMs = { now },
         )
 
@@ -204,5 +205,97 @@ class DinoSessionCoordinatorTest {
 
         coordinator.stopSession()
         awaitCondition { coordinator.snapshot.value.engineState == EngineState.IDLE }
+    }
+
+    @Test
+    fun `effectiveControlMode stays MANUAL_ASSIST when setting is enabled but service is unbound`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val expectedComponent = ComponentName(context, DinoAccessibilityService::class.java).flattenToString()
+        Settings.Secure.putString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+            expectedComponent,
+        )
+        var bound = false
+        val coordinator = DinoSessionCoordinator(
+            sessionRepository = FakeSessionRepo(),
+            settingsRepository = FakeSettingsRepo(),
+            permissionProvider = ChromePermissionProvider(context),
+            feedbackManager = FeedbackManager(context),
+            isAccessibilityConnectedProvider = { bound },
+        )
+
+        assertEquals(com.example.domain.ControlMode.MANUAL_ASSIST, coordinator.effectiveControlMode())
+        bound = true
+        assertEquals(com.example.domain.ControlMode.ASSISTED_GESTURE, coordinator.effectiveControlMode())
+    }
+
+    @Test
+    fun `WAITING_FOR_CHROME transitions cleanly to RUNNING when Chrome enters foreground`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        var chromeForeground = false
+        var now = 50_000L
+        val fakeController = FakeController(nextResult = true)
+        val coordinator = DinoSessionCoordinator(
+            detector = FakeDetector(),
+            sessionRepository = FakeSessionRepo(),
+            settingsRepository = FakeSettingsRepo(),
+            permissionProvider = ChromePermissionProvider(context),
+            feedbackManager = FeedbackManager(context),
+            controllerProvider = { fakeController },
+            isChromeForegroundProvider = { chromeForeground },
+            isAccessibilityConnectedProvider = { true },
+            clockMs = { now },
+        )
+
+        coordinator.onProjectionStarted()
+        awaitCondition { coordinator.snapshot.value.engineState == EngineState.WAITING_FOR_CHROME }
+        assertEquals(EngineState.WAITING_FOR_CHROME, coordinator.snapshot.value.engineState)
+
+        // Switching to Chrome and receiving a GAME_ACTIVE frame must NOT get stuck in WAITING_FOR_CHROME
+        chromeForeground = true
+        now = 50_200L
+        coordinator.submitFrame(GrayscaleFrame(240, 180, now, ByteArray(240 * 180)))
+        awaitCondition { coordinator.snapshot.value.engineState == EngineState.RUNNING }
+        assertEquals(EngineState.RUNNING, coordinator.snapshot.value.engineState)
+        awaitCondition { coordinator.snapshot.value.gesturesSent == 1 }
+        assertEquals(1, coordinator.snapshot.value.gesturesSent)
+
+        coordinator.stopSession()
+        awaitCondition { coordinator.snapshot.value.engineState == EngineState.IDLE }
+    }
+
+    @Test
+    fun `stop sets lastSessionStopped, duplicate emergencyStop is idempotent, and start resets flag`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val sessionRepo = FakeSessionRepo()
+        val coordinator = DinoSessionCoordinator(
+            sessionRepository = sessionRepo,
+            settingsRepository = FakeSettingsRepo(),
+            permissionProvider = ChromePermissionProvider(context),
+            feedbackManager = FeedbackManager(context),
+            clockMs = { 40_000L },
+        )
+
+        coordinator.onProjectionStarted()
+        awaitCondition { coordinator.shouldAcceptFrames() }
+        assertFalse(coordinator.snapshot.value.lastSessionStopped)
+
+        coordinator.emergencyStop("First stop")
+        awaitCondition { coordinator.snapshot.value.engineState == EngineState.IDLE }
+        assertTrue(coordinator.snapshot.value.lastSessionStopped)
+        val savedCountAfterFirstStop = sessionRepo.saved.size
+
+        // Repeated emergency stop while already IDLE must be a safe no-op
+        coordinator.emergencyStop("Duplicate stop")
+        Thread.sleep(60)
+        assertEquals(EngineState.IDLE, coordinator.snapshot.value.engineState)
+        assertTrue(coordinator.snapshot.value.lastSessionStopped)
+        assertEquals(savedCountAfterFirstStop, sessionRepo.saved.size)
+
+        // Starting a new session clears the stopped flag immediately
+        coordinator.onProjectionStarted()
+        awaitCondition { coordinator.shouldAcceptFrames() }
+        assertFalse(coordinator.snapshot.value.lastSessionStopped)
     }
 }

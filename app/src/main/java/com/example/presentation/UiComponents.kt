@@ -121,6 +121,7 @@ data class StatusVisual(
 fun engineStatusVisual(
     state: EngineState,
     chromeInstalled: Boolean,
+    lastSessionStopped: Boolean = false,
 ): StatusVisual {
     val sem = LocalDragoSemanticColors.current
     return when {
@@ -134,6 +135,12 @@ fun engineStatusVisual(
             R.string.status_stopping,
             sem.danger,
             sem.dangerContainer,
+            Icons.Outlined.StopCircle,
+        )
+        state == EngineState.IDLE && lastSessionStopped -> StatusVisual(
+            R.string.status_stopped,
+            sem.neutral,
+            MaterialTheme.colorScheme.surfaceContainerHighest,
             Icons.Outlined.StopCircle,
         )
         state == EngineState.RUNNING -> StatusVisual(

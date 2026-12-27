@@ -471,6 +471,7 @@ class DinoCaptureService : Service() {
         }
 
         fun sendAction(context: Context, action: String) {
+            if (action != ACTION_START && !isRunning) return
             runCatching {
                 val intent = Intent(context, DinoCaptureService::class.java).setAction(action)
                 context.startService(intent)

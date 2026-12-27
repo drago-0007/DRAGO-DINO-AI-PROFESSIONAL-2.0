@@ -15,21 +15,23 @@
 - **ADB / Emulator / Physical Device**: Not available inside the cloud build container
 
 ## Verification Level
-**Artifact Verified (Complete Engineering Audit + Static Analyzer + Automated Build Pipeline + 25/25 Unit/Robolectric Tests + Lint 0 Errors / 42 Warnings + DEMON CASTLE Branding + APK Integrity/Signature/Manifest/SHA-256)**.
+**Artifact Verified (Phase 17 Deep Audit + Chrome & Global Control Repair + Static Analyzer + Automated Build Pipeline + 36/36 Unit/Robolectric Tests + Lint 0 Errors / 53 Warnings + DEMON CASTLE Branding + APK Integrity/Signature/Manifest/SHA-256)**.
 Emulator installation and **PHYSICAL DEVICE TESTING: NOT TESTED** (Infinix X6857B, Android 16 / API 36).
 
 ## Test & Check Results
 | Check | Command / Tool | Result | Notes |
 | --- | --- | --- | --- |
-| Static Project Analyzer | `python3 tools/project_analyzer.py --root .` | **PASS** | 84 files scanned; **0 errors, 0 warnings**; 0 duplicates; 0 layer violations; 0 unresolved resources; 0 legacy dino refs. |
+| Static Project Analyzer | `python3 tools/project_analyzer.py --root .` | **PASS** | 103 files scanned (`27` main kt, `8` test kt, `18` main xml); **0 errors, 0 warnings**; verified **4/4 `/tmp` failure-path tests** (baseline exit 0; injected `INTERNET`, legacy logo, missing asset exit 1). |
+| Dependency Resolution (Stage 3) | `./gradlew :app:dependencies --configuration debugRuntimeClasspath --console=plain` | **PASS** | Exit `0` (1000 lines, 0 unresolved, 0 dynamic/`SNAPSHOT` versions). |
 | Automated Build Pipeline | `bash tools/build_and_verify.sh` | **PASS** | All 8 stages completed with exit code `0`. |
-| Debug Build (`assembleDebug`) | `./gradlew :app:assembleDebug --console=plain` | **PASS** | Compiled cleanly with zero errors after concurrency, callback telemetry, UI overflow, light-theme, and branding verification fixes. |
+| Debug Build (`assembleDebug`) | `./gradlew :app:assembleDebug --console=plain` | **PASS** | Compiled cleanly with zero errors after Phase 17 Chrome, shortcut overlay, disconnect tracking, state-machine transition, and stop-state fixes. |
 | Release Build (`assembleRelease`) | Keystore check | **BLOCKED** | Owner-supplied `my-upload-key.jks`, `STORE_PASSWORD`, and `KEY_PASSWORD` are not configured in this build environment; no fake signing credentials were invented. |
-| Unit & Robolectric Tests (API 36) | `./gradlew :app:testDebugUnitTest --console=plain` | **PASS** | **25/25 passed**, 0 failed, 0 errors, 0 skipped (`ChromeDinoVisionDetectorTest`: 6, `DecisionPolicyTest`: 8, `DinoSessionCoordinatorTest`: 3, `EngineStateMachineTest`: 4, `ExampleRobolectricTest`: 2, `SessionSettingsAndErrorTest`: 2). |
-| Android Lint (`lintDebug`) | `./gradlew :app:lintDebug --console=plain` | **PASS** | **0 errors, 42 warnings** (23 `GradleDependency`, 9 `NewerVersionAvailable`, 5 `IconLauncherShape`, 3 `IconLocation`, 2 `AndroidGradlePluginVersion`). |
+| Unit & Robolectric Tests (API 36) | `./gradlew :app:testDebugUnitTest --console=plain` | **PASS** | **36/36 passed**, 0 failed, 0 errors, 0 skipped (`ChromeDinoVisionDetectorTest`: 6, `ChromePermissionProviderTest`: 3, `DecisionPolicyTest`: 8, `DinoSessionCoordinatorTest`: 6, `EngineStateMachineTest`: 4, `ExampleRobolectricTest`: 2, `FloatingShortcutControllerTest`: 5, `SessionSettingsAndErrorTest`: 2). |
+| Android Lint (`lintDebug`) | `./gradlew :app:lintDebug --console=plain` | **PASS** | **0 errors, 53 warnings** (23 `GradleDependency`, 11 `UseKtx`, 9 `NewerVersionAvailable`, 5 `IconLauncherShape`, 3 `IconLocation`, 2 `AndroidGradlePluginVersion`). |
 | APK ZIP Integrity | `unzip -t app/build/outputs/apk/debug/app-debug.apk` | **PASS** | No errors detected in compressed data. |
 | APK Signature Check | `apksigner verify --verbose` | **PASS** | Verified (APK Signature Scheme v2: true, 1 debug signer). |
-| Manifest Permission Audit | `aapt2 dump badging` | **PASS** | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PROJECTION`, `POST_NOTIFICATIONS`, `VIBRATE`, `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` only. **No `INTERNET` permission.** |
+| Manifest Permission Audit | `aapt2 dump badging` | **PASS** | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PROJECTION`, `POST_NOTIFICATIONS`, `VIBRATE`, `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` only. **No `INTERNET` or `SYSTEM_ALERT_WINDOW` permission.** |
+| GitHub Actions Remote Run | N/A | **NOT RUN** | `/app/applet` is not a Git repository; push updated files to trigger remote 10-stage CI/CD. |
 | Connected / Instrumented UI Tests | N/A | **NOT TESTED** | No emulator or ADB available in build container. |
 | Physical Device Test (Infinix X6857B / Android 16) | N/A | **NOT TESTED** | Requires physical device installation and live `chrome://dino` validation. |
 
@@ -38,12 +40,12 @@ Emulator installation and **PHYSICAL DEVICE TESTING: NOT TESTED** (Infinix X6857
 - **Build Type**: Debug (debug keystore only; release keystore not supplied)
 - **Size**: `22M`
 - **Package / Version**: `com.drago.dinoai` — `versionName='1.0'`, `versionCode='1'`
-- **SHA-256**: `ce078547714c0f8737887d4411c88a41da9739c895e7f38cc8d83560cf0974c4`
-- **Documentation Suite**: `PROJECT_ANALYSIS.md`, `ARCHITECTURE.md`, `BUILD_GUIDE.md`, `TEST_REPORT.md`, `BUG_REPORT.md`, `CHANGELOG.md`, `BUILD_REPORT.md`
+- **SHA-256**: `cfdc97c2e9b16e5d835f588b9dde7915f61069e4d7410163cf366fa9386e8092`
+- **Documentation Suite**: `PHASE_17_AUDIT.md`, `SHORTCUT_CONTROL_REPORT.md`, `CHROME_INTEGRATION_REPORT.md`, `CI_CD_AUDIT.md`, `REGRESSION_PREVENTION.md`, `PROJECT_ANALYSIS.md`, `ARCHITECTURE.md`, `BUILD_GUIDE.md`, `TEST_REPORT.md`, `BUG_REPORT.md`, `CHANGELOG.md`, `BUILD_REPORT.md`
 - **Automation Scripts**: `tools/project_analyzer.py`, `tools/build_and_verify.sh`, `.github/workflows/android-build.yml`
 
 ## Known Caveats & Next Steps
-- **No Git Repository**: `/app/applet` contains no `.git` directory or remote; push the updated files to `drago-0007/DRAGO-DINO-AI-PROFESSIONAL-2.0` (`main`) to trigger GitHub Actions.
+- **No Git Repository**: `/app/applet` contains no `.git` directory or remote; push the updated files to `drago-0007/DRAGO-DINO-AI-PROFESSIONAL-2.0` (`main`) to trigger GitHub Actions and configure branch protection rules documented in `REGRESSION_PREVENTION.md`.
 - **Template Metadata & SDK**: `compileSdk/targetSdk` remain `37`, `namespace` remains `com.example`, `signingConfigs` remain intact, and `MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API` stays in `metadata.json` per AI Studio platform policy — zero Gemini or network code and zero `INTERNET` permission exist in the APK.
 - **Unused Retained Interface**: `ScreenFrameSource` in `Contracts.kt` is currently unused and retained safely.
 - **On-Device Calibration Required**: Verify `ChromeDinoVisionDetector` thresholds, notification icon rendering, OEM transient overlay behavior, and `DinoAccessibilityService` gesture placement on Infinix X6857B (Android 16) against live `chrome://dino` frames.

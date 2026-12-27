@@ -68,6 +68,10 @@ fun HomeScreen(
     snapshot: ControlSnapshot,
     permissions: PermissionSnapshot,
     showDiagnostics: Boolean,
+    floatingShortcutsEnabled: Boolean,
+    accessibilityDisconnectReason: String?,
+    overlayAttached: Boolean,
+    overlayError: String?,
     onRequestStartSession: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
@@ -82,7 +86,11 @@ fun HomeScreen(
 ) {
     val spacing = LocalDragoSpacing.current
     val sem = LocalDragoSemanticColors.current
-    val status = engineStatusVisual(snapshot.engineState, permissions.chromeInstalled)
+    val status = engineStatusVisual(
+        state = snapshot.engineState,
+        chromeInstalled = permissions.chromeInstalled,
+        lastSessionStopped = snapshot.lastSessionStopped,
+    )
     var showConsentDialog by remember { mutableStateOf(false) }
 
     val startEnabled = !snapshot.isSessionActive &&
@@ -327,9 +335,33 @@ fun HomeScreen(
                 SetupRow("Google Chrome (chrome://dino)", permissions.chromeInstalled, null, {})
                 SetupRow(
                     "Accessibility gestures",
-                    permissions.accessibilityEnabled,
-                    if (!permissions.accessibilityEnabled) stringResource(R.string.home_enable_accessibility) else null,
+                    permissions.accessibilityConnected,
+                    if (!permissions.accessibilityConnected) stringResource(R.string.home_enable_accessibility) else null,
                     onOpenAccessibilitySettings,
+                )
+                val shortcutsActive = permissions.accessibilityConnected &&
+                    floatingShortcutsEnabled &&
+                    overlayAttached &&
+                    overlayError.isNullOrBlank()
+                val shortcutSubtitle = when {
+                    shortcutsActive -> stringResource(R.string.shortcut_status_active)
+                    !floatingShortcutsEnabled -> stringResource(R.string.shortcut_status_disabled)
+                    !permissions.accessibilityConnected && !accessibilityDisconnectReason.isNullOrBlank() ->
+                        stringResource(R.string.shortcut_status_disconnect_reason, accessibilityDisconnectReason)
+                    !permissions.accessibilityConnected -> stringResource(R.string.shortcut_status_disconnected)
+                    !overlayError.isNullOrBlank() -> stringResource(R.string.shortcut_status_overlay_error, overlayError)
+                    else -> stringResource(R.string.shortcut_status_overlay_waiting)
+                }
+                SetupRow(
+                    label = stringResource(R.string.shortcut_status_label),
+                    ok = shortcutsActive,
+                    actionLabel = if (!permissions.accessibilityConnected && floatingShortcutsEnabled) {
+                        stringResource(R.string.home_enable_accessibility)
+                    } else {
+                        null
+                    },
+                    onAction = onOpenAccessibilitySettings,
+                    subtitle = shortcutSubtitle,
                 )
                 SetupRow(
                     "Session notifications",
@@ -419,6 +451,7 @@ private fun SetupRow(
     ok: Boolean,
     actionLabel: String?,
     onAction: () -> Unit,
+    subtitle: String? = null,
 ) {
     val sem = LocalDragoSemanticColors.current
     Row(
@@ -437,11 +470,20 @@ private fun SetupRow(
                 tint = if (ok) sem.ready else sem.warning,
                 modifier = Modifier.size(18.dp),
             )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (ok) MaterialTheme.colorScheme.onSurfaceVariant else sem.warning,
+                    )
+                }
+            }
         }
         if (actionLabel != null) {
             TextButton(onClick = onAction) {

@@ -40,6 +40,7 @@
 
     <!-- Engine / Session Status Labels -->
     <string name="status_idle">Ready</string>
+    <string name="status_stopped">Stopped</string>
     <string name="status_chrome_not_detected">Chrome not detected</string>
     <string name="status_waiting_for_chrome">Waiting for Chrome</string>
     <string name="status_checking_permissions">Checking permissions</string>
@@ -62,6 +63,34 @@
     <string name="home_allow_notifications">Allow</string>
     <string name="home_hero_cd">Minimal dark gothic DEMON CASTLE emblem against a charcoal horizon</string>
     <string name="home_chrome_launch_failed">Could not open Chrome automatically. Please open it from your launcher.</string>
+    <string name="home_chrome_dino_intent_sent">Opening Chrome — if Dino is not shown, type chrome://dino in the address bar.</string>
+    <string name="home_chrome_home_fallback">Chrome opened (blocked direct chrome://dino link). Type chrome://dino in the address bar.</string>
+    <string name="shortcut_action_play_pause_cd">Toggle Pause or Resume Dino assistant</string>
+    <string name="shortcut_action_stop_cd">Emergency Stop Dino assistant</string>
+    <string name="shortcut_action_chrome_cd">Open Google Chrome Dino page</string>
+    <string name="shortcut_action_app_cd">Return to DRAGO DINO AI app</string>
+    <string name="shortcut_drag_cd">Drag floating shortcut bar</string>
+    <string name="shortcut_status_label">Global floating shortcuts (4 controls)</string>
+    <string name="shortcut_status_active">Active over Chrome and other apps</string>
+    <string name="shortcut_status_disabled">Disabled in Settings</string>
+    <string name="shortcut_status_disconnected">Service disconnected — enable Accessibility</string>
+    <string name="shortcut_status_disconnect_reason">Service disconnected: %1$s</string>
+    <string name="shortcut_status_overlay_error">Overlay blocked: %1$s</string>
+    <string name="shortcut_status_overlay_waiting">Attaching floating shortcut bar…</string>
+    <string name="shortcut_toast_resumed">Assistant resumed</string>
+    <string name="shortcut_toast_paused">Assistant paused</string>
+    <string name="shortcut_toast_start_in_app">Tap Start in app to authorize screen capture</string>
+    <string name="shortcut_toast_stopped">Emergency Stop triggered</string>
+    <string name="shortcut_toast_already_stopped">Session is already stopped</string>
+    <string name="shortcut_toast_open_app">Opening DRAGO DINO AI</string>
+    <string name="shortcut_toast_launch_app_failed">Could not open DRAGO DINO AI</string>
+    <string name="shortcut_toast_chrome_missing">Google Chrome is not installed</string>
+    <string name="shortcut_toast_chrome_failed">Could not open Chrome — open it manually</string>
+    <string name="shortcut_toast_chrome_dino_intent">Opening Chrome — type chrome://dino if Dino is not shown</string>
+    <string name="shortcut_toast_chrome_home_fallback">Chrome opened — type chrome://dino in the address bar</string>
+    <string name="shortcut_toast_service_disconnected">Accessibility service disconnected — re-enable in Settings</string>
+    <string name="settings_floating_shortcuts_title">Global floating shortcuts</string>
+    <string name="settings_floating_shortcuts_desc">Show 4-button overlay bar (Pause/Resume, Stop, Chrome, App) using Accessibility overlay permission — zero extra permissions needed.</string>
 
     <!-- Controls & Dialogs -->
     <string name="control_confidence_label">Detection confidence</string>

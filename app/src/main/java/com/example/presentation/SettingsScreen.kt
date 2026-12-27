@@ -54,6 +54,7 @@ fun SettingsScreen(
     onHapticsChange: (Boolean) -> Unit,
     onDarkThemeChange: (Boolean) -> Unit,
     onShowDiagnosticsChange: (Boolean) -> Unit,
+    onFloatingShortcutsChange: (Boolean) -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onClearHistory: () -> Unit,
     onResetSettingsOnly: () -> Unit,
@@ -123,6 +124,14 @@ fun SettingsScreen(
                     checked = settings.forceManualAssist,
                     onCheckedChange = onForceManualAssistChange,
                     testTag = "settings_manual_assist_switch",
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SettingToggleRow(
+                    title = stringResource(R.string.settings_floating_shortcuts_title),
+                    description = stringResource(R.string.settings_floating_shortcuts_desc),
+                    checked = settings.floatingShortcutsEnabled,
+                    onCheckedChange = onFloatingShortcutsChange,
+                    testTag = "settings_floating_shortcuts_switch",
                 )
             }
 

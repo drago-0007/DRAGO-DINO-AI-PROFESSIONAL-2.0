@@ -64,6 +64,7 @@ data class SessionSettings(
     val hapticsEnabled: Boolean = true,
     val darkTheme: Boolean = true,
     val showDiagnostics: Boolean = false,
+    val floatingShortcutsEnabled: Boolean = true,
     val onboardingCompleted: Boolean = false,
 ) {
     fun validated(): Pair<SessionSettings, Boolean> {
@@ -119,6 +120,8 @@ data class PermissionSnapshot(
     val chromeInstalled: Boolean = false,
     val chromePackageName: String? = null,
     val accessibilityEnabled: Boolean = false,
+    val accessibilityConnected: Boolean = false,
+    val overlayPermissionGranted: Boolean = false,
     val notificationGranted: Boolean = false,
     val projectionActive: Boolean = false,
     val chromeInForeground: Boolean = false,
@@ -215,6 +218,7 @@ data class ControlSnapshot(
     val confidenceSum: Float = 0f,
     val confidenceSamples: Int = 0,
     val manualCueAction: DinoAction = DinoAction.NONE,
+    val lastSessionStopped: Boolean = false,
     val diagnostics: DiagnosticsMetrics = DiagnosticsMetrics(),
 ) {
     val isSessionActive: Boolean

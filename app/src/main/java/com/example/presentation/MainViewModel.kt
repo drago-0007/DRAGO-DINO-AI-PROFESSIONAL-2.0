@@ -138,6 +138,10 @@ class MainViewModel(
         viewModelScope.launch { settingsRepository.updateSettings { it.copy(showDiagnostics = enabled) } }
     }
 
+    fun updateFloatingShortcutsEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.updateSettings { it.copy(floatingShortcutsEnabled = enabled) } }
+    }
+
     fun resetSettingsOnly() {
         viewModelScope.launch { settingsRepository.resetSettingsPreservingOnboarding() }
     }

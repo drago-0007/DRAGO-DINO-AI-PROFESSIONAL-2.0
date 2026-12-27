@@ -62,6 +62,7 @@ class DataStoreSettingsRepository(
             hapticsEnabled = prefs[KEY_HAPTICS_ENABLED] ?: true,
             darkTheme = prefs[KEY_DARK_THEME] ?: true,
             showDiagnostics = prefs[KEY_SHOW_DIAGNOSTICS] ?: false,
+            floatingShortcutsEnabled = prefs[KEY_FLOATING_SHORTCUTS] ?: true,
             onboardingCompleted = prefs[KEY_ONBOARDING_COMPLETED] ?: false,
         )
         return raw.validated().first
@@ -77,6 +78,7 @@ class DataStoreSettingsRepository(
         prefs[KEY_HAPTICS_ENABLED] = s.hapticsEnabled
         prefs[KEY_DARK_THEME] = s.darkTheme
         prefs[KEY_SHOW_DIAGNOSTICS] = s.showDiagnostics
+        prefs[KEY_FLOATING_SHORTCUTS] = s.floatingShortcutsEnabled
         prefs[KEY_ONBOARDING_COMPLETED] = s.onboardingCompleted
     }
 
@@ -90,6 +92,7 @@ class DataStoreSettingsRepository(
         private val KEY_HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         private val KEY_DARK_THEME = booleanPreferencesKey("dark_theme")
         private val KEY_SHOW_DIAGNOSTICS = booleanPreferencesKey("show_diagnostics")
+        private val KEY_FLOATING_SHORTCUTS = booleanPreferencesKey("floating_shortcuts_enabled")
         private val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
     }
 }

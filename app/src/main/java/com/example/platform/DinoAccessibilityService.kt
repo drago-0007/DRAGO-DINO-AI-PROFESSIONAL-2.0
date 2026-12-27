@@ -2,16 +2,25 @@ package com.example.platform
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.res.Configuration
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import com.example.DragoDinoApplication
 import com.example.domain.GameController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -28,11 +37,16 @@ class DinoAccessibilityService : AccessibilityService(), GameController {
 
     private val gestureInFlight = AtomicBoolean(false)
     private val gestureGeneration = AtomicInteger(0)
+    private var serviceScope: CoroutineScope? = null
+    private var overlayObserverJob: Job? = null
+    private var floatingController: FloatingShortcutController? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instanceRef = WeakReference(this)
+        _lastDisconnectReason.value = null
         _isConnected.value = true
+        attachOverlayObserver()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -44,25 +58,79 @@ class DinoAccessibilityService : AccessibilityService(), GameController {
         _isChromeForeground.value = pkg in CHROME_PACKAGES
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        floatingController?.onConfigurationChanged()
+    }
+
     override fun onInterrupt() {
         cancelPendingGestures()
+        _lastDisconnectReason.value = "System interrupted AccessibilityService"
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
-        clearState()
+        clearState(reason = "Service unbound by Android")
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        clearState()
+        clearState(reason = "Service destroyed")
         super.onDestroy()
     }
 
-    private fun clearState() {
+    private fun attachOverlayObserver() {
+        val app = application as? DragoDinoApplication ?: return
+        overlayObserverJob?.cancel()
+        serviceScope?.cancel()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        serviceScope = scope
+        val controller = FloatingShortcutController(
+            context = this,
+            coordinator = app.coordinator,
+            permissionProvider = app.permissionProvider,
+            onAttachStateChanged = { attached, errorReason ->
+                _overlayAttached.value = attached
+                _overlayError.value = errorReason
+            },
+        )
+        floatingController = controller
+
+        overlayObserverJob = scope.launch {
+            combine(
+                app.coordinator.settings,
+                app.coordinator.snapshot,
+                _isChromeForeground,
+            ) { settings, snapshot, chromeForeground ->
+                Triple(settings.floatingShortcutsEnabled, snapshot, chromeForeground)
+            }.collect { (enabled, snapshot, chromeForeground) ->
+                if (enabled && _isConnected.value) {
+                    if (!controller.isAttached) {
+                        controller.attach()
+                    }
+                    controller.updateState(snapshot, chromeForeground)
+                } else {
+                    controller.detach()
+                }
+            }
+        }
+    }
+
+    private fun clearState(reason: String? = null) {
         cancelPendingGestures()
+        overlayObserverJob?.cancel()
+        overlayObserverJob = null
+        serviceScope?.cancel()
+        serviceScope = null
+        floatingController?.detach()
+        floatingController = null
         _isConnected.value = false
         _isChromeForeground.value = false
         _activePackageName.value = null
+        _overlayAttached.value = false
+        _overlayError.value = null
+        if (reason != null && _lastDisconnectReason.value == null) {
+            _lastDisconnectReason.value = reason
+        }
         if (instanceRef?.get() === this) {
             instanceRef = null
         }
@@ -214,6 +282,15 @@ class DinoAccessibilityService : AccessibilityService(), GameController {
 
         private val _activePackageName = MutableStateFlow<String?>(null)
         val activePackageName: StateFlow<String?> = _activePackageName.asStateFlow()
+
+        private val _lastDisconnectReason = MutableStateFlow<String?>(null)
+        val lastDisconnectReason: StateFlow<String?> = _lastDisconnectReason.asStateFlow()
+
+        private val _overlayAttached = MutableStateFlow(false)
+        val overlayAttached: StateFlow<Boolean> = _overlayAttached.asStateFlow()
+
+        private val _overlayError = MutableStateFlow<String?>(null)
+        val overlayError: StateFlow<String?> = _overlayError.asStateFlow()
 
         fun currentController(): GameController? = instanceRef?.get()
 

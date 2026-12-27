@@ -1,4 +1,4 @@
-name: Android CI Build
+name: Android CI/CD Pipeline
 
 on:
   push:
@@ -11,11 +11,19 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-ci-${{ github.ref }}
+  group: android-ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  EXPECTED_PACKAGE: com.drago.dinoai
+  JAVA_VERSION: '21'
+  EXPECTED_BUILD_TOOLS: '36.0.0'
+  TARGET_PLATFORM: 'platforms;android-37.0'
+  TARGET_BUILD_TOOLS: 'build-tools;37.0.0'
+
 jobs:
-  build:
+  debug-pipeline:
+    name: Debug Verification & Build Pipeline
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -23,50 +31,201 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 21
+      - name: Prepare CI metadata & artifact identifiers
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${GITHUB_SHA::7}"
+          mkdir -p ci-artifacts
+          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          echo "artifact_suffix=${SHORT_SHA}-${GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
+          echo "Commit: $GITHUB_SHA ($SHORT_SHA) | Run: $GITHUB_RUN_ID"
+
+      # ── Stage 1: Repository Validation ──────────────────────────────────────
+      - name: "Stage 1 — Repository validation"
+        id: stage1
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::group::Checking required project files"
+          REQUIRED_FILES=(
+            "settings.gradle.kts"
+            "build.gradle.kts"
+            "app/build.gradle.kts"
+            "gradle.properties"
+            "gradle/libs.versions.toml"
+            "gradle/wrapper/gradle-wrapper.properties"
+            "gradle/wrapper/gradle-wrapper.jar"
+            "gradlew"
+            "app/src/main/AndroidManifest.xml"
+            "tools/project_analyzer.py"
+            ".github/workflows/android-build.yml"
+          )
+          for f in "${REQUIRED_FILES[@]}"; do
+            if [ ! -s "$f" ]; then
+              echo "::error file=$f::Required project file missing or empty: $f"
+              exit 1
+            fi
+          done
+          echo "::endgroup::"
+
+          echo "::group::Checking XML & manifest well-formedness"
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          for xml_file in sorted(Path("app/src/main").rglob("*.xml")):
+              ET.parse(xml_file)
+          print("All main XML files parsed cleanly.")
+          PY
+          echo "::endgroup::"
+
+          echo "::group::Checking for accidental secrets or private release keystores"
+          FORBIDDEN="$(find . -not -path './.git/*' -not -path './app/build/*' \( -name '*.jks' -o -name '*.p12' -o -name '.env' -o -name 'local.properties' \) || true)"
+          if [ -n "$FORBIDDEN" ]; then
+            echo "::error::Forbidden secret/local files detected in repository: $FORBIDDEN"
+            exit 1
+          fi
+          echo "No private release keystores, .env, or local.properties detected."
+          echo "::endgroup::"
+
+          echo "::group::Checking for unexpected prebuilt artifacts"
+          if [ -d "app/build/outputs/apk" ]; then
+            echo "::error::Tracked prebuilt APK directory found under app/build/outputs/apk"
+            exit 1
+          fi
+          echo "Repository validation passed."
+          echo "::endgroup::"
+
+      # ── Stage 2: Environment Validation ─────────────────────────────────────
+      - name: Set up JDK 21 (Temurin)
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: ${{ env.JAVA_VERSION }}
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Ensure required Android SDK packages & licenses
-        shell: bash
-        run: |
-          set -euo pipefail
-          SDK_MANAGER="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDK_MANAGER" ]; then
-            SDK_MANAGER="$(command -v sdkmanager)"
-          fi
-          yes | "$SDK_MANAGER" --licenses > /dev/null || true
-          "$SDK_MANAGER" "platform-tools" "build-tools;36.0.0" || true
-          "$SDK_MANAGER" "platforms;android-37.0" "build-tools;37.0.0" || \
-            "$SDK_MANAGER" "platforms;android-37" || \
-            echo "::warning::Could not pre-install android-37.0 via sdkmanager; Gradle will attempt automatic download if needed."
-
-      - name: Set up Gradle
+      - name: Set up Gradle (smart cache)
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-home-cache-cleanup: true
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
-      - name: Ensure Gradle wrapper is executable
+      - name: "Stage 2 — Environment validation"
+        id: stage2
         shell: bash
-        run: chmod +x ./gradlew
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -z "$SDK_DIR" ] || [ ! -d "$SDK_DIR" ]; then
+            echo "::error::ANDROID_SDK_ROOT / ANDROID_HOME is unavailable."
+            exit 1
+          fi
+          SDK_MANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDK_MANAGER" ]; then
+            SDK_MANAGER="$(command -v sdkmanager || true)"
+          fi
+          if [ -z "$SDK_MANAGER" ] || [ ! -x "$SDK_MANAGER" ]; then
+            echo "::error::sdkmanager executable not found in Android SDK."
+            exit 1
+          fi
 
-      - name: Ensure debug keystore exists for debugConfig
+          yes | "$SDK_MANAGER" --licenses > /dev/null
+          "$SDK_MANAGER" "platform-tools" "build-tools;${EXPECTED_BUILD_TOOLS}"
+          if ! "$SDK_MANAGER" "${TARGET_PLATFORM}" "${TARGET_BUILD_TOOLS}"; then
+            echo "::error::Failed to install ${TARGET_PLATFORM} / ${TARGET_BUILD_TOOLS}."
+            exit 1
+          fi
+
+          echo "=== Runtime & Toolchain Versions ==="
+          java -version 2>&1
+          ./gradlew --version
+          echo "ANDROID_SDK_ROOT=$SDK_DIR"
+          ls -1 "$SDK_DIR/platforms" "$SDK_DIR/build-tools"
+          grep -E "^(agp|kotlin|googleDevtoolsKsp)\s*=" gradle/libs.versions.toml
+          echo "Environment validation passed."
+
+      # ── Stage 3: Dependency Validation ──────────────────────────────────────
+      - name: "Stage 3 — Dependency validation"
+        id: stage3
+        shell: bash
+        run: |
+          set -euo pipefail
+          if grep -nE 'version\.ref|=' gradle/libs.versions.toml | grep -E '"\+|latest\.|SNAPSHOT'; then
+            echo "::error file=gradle/libs.versions.toml::Dynamic or SNAPSHOT dependency version detected."
+            exit 1
+          fi
+          ./gradlew :app:dependencies --configuration debugRuntimeClasspath --console=plain > ci-artifacts/dependencies-debug.txt
+          echo "Dependency graph resolved cleanly (saved ci-artifacts/dependencies-debug.txt)."
+
+      # ── Stage 4: Static Project Analysis ────────────────────────────────────
+      - name: "Stage 4 — Static project analysis"
+        id: stage4
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/project_analyzer.py --root . --output ci-artifacts/PROJECT_ANALYSIS.md
+
+      # ── Stage 5: Unit & Robolectric Tests ───────────────────────────────────
+      - name: "Stage 5 — Unit & Robolectric tests"
+        id: stage5
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :app:testDebugUnitTest --console=plain
+          mkdir -p ci-artifacts/test-results ci-artifacts/test-report
+          cp -r app/build/test-results/testDebugUnitTest/* ci-artifacts/test-results/ 2>/dev/null || true
+          cp -r app/build/reports/tests/testDebugUnitTest/* ci-artifacts/test-report/ 2>/dev/null || true
+
+      - name: Preserve test diagnostics on failure
+        if: failure() && steps.stage5.outcome == 'failure'
+        shell: bash
+        run: |
+          mkdir -p ci-artifacts/test-results ci-artifacts/test-report
+          cp -r app/build/test-results/testDebugUnitTest/* ci-artifacts/test-results/ 2>/dev/null || true
+          cp -r app/build/reports/tests/testDebugUnitTest/* ci-artifacts/test-report/ 2>/dev/null || true
+          echo "::error::Unit/Robolectric tests failed. Review uploaded ci-artifacts/test-report."
+
+      # ── Stage 6: Android Lint ───────────────────────────────────────────────
+      - name: "Stage 6 — Android Lint"
+        id: stage6
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :app:lintDebug --console=plain
+          mkdir -p ci-artifacts/lint
+          cp app/build/reports/lint-results-debug.html ci-artifacts/lint/ 2>/dev/null || true
+          cp app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt ci-artifacts/lint/ 2>/dev/null || true
+          if [ -f ci-artifacts/lint/lint-results-debug.txt ]; then
+            tail -n 3 ci-artifacts/lint/lint-results-debug.txt
+          fi
+
+      - name: Preserve lint diagnostics on failure
+        if: failure() && steps.stage6.outcome == 'failure'
+        shell: bash
+        run: |
+          mkdir -p ci-artifacts/lint
+          cp app/build/reports/lint-results-debug.html ci-artifacts/lint/ 2>/dev/null || true
+          cp app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt ci-artifacts/lint/ 2>/dev/null || true
+          echo "::error::Android Lint failed. Review uploaded ci-artifacts/lint."
+
+      # ── Stage 7: Clean Debug Build ──────────────────────────────────────────
+      - name: Ensure debug.keystore matches debugConfig
+        id: debug_keystore
         shell: bash
         run: |
           set -euo pipefail
           KEYSTORE_PATH="$GITHUB_WORKSPACE/debug.keystore"
           if [ -s "$KEYSTORE_PATH" ] && keytool -list -keystore "$KEYSTORE_PATH" -storepass android -alias androiddebugkey > /dev/null 2>&1; then
-            echo "Valid existing debug.keystore found at $KEYSTORE_PATH; keeping it unchanged."
+            echo "Valid existing debug.keystore present; keeping unchanged."
           elif [ -s "$GITHUB_WORKSPACE/debug.keystore.base64" ]; then
-            echo "Restoring debug.keystore from debug.keystore.base64 to $KEYSTORE_PATH..."
+            echo "Restoring debug.keystore from debug.keystore.base64..."
             tr -d '[:space:]' < "$GITHUB_WORKSPACE/debug.keystore.base64" | base64 --decode > "$KEYSTORE_PATH"
           else
-            echo "::warning::debug.keystore and debug.keystore.base64 not found; generating a standard Android debug keystore at $KEYSTORE_PATH."
+            echo "::warning::debug.keystore and debug.keystore.base64 missing; generating standard Android debug keystore."
             rm -f "$KEYSTORE_PATH"
             keytool -genkeypair -noprompt \
               -keystore "$KEYSTORE_PATH" \
@@ -76,75 +235,167 @@ jobs:
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
+          keytool -list -keystore "$KEYSTORE_PATH" -storepass android -alias androiddebugkey > /dev/null
 
-      - name: Verify debug.keystore matches debugConfig
+      - name: "Stage 7 — Clean Debug build"
+        id: stage7
         shell: bash
         run: |
           set -euo pipefail
-          KEYSTORE_PATH="$GITHUB_WORKSPACE/debug.keystore"
-          if [ ! -f "$KEYSTORE_PATH" ] || [ ! -s "$KEYSTORE_PATH" ]; then
-            echo "::error::Expected debug keystore missing or empty at $KEYSTORE_PATH"
-            exit 1
-          fi
-          ls -lh "$KEYSTORE_PATH"
-          keytool -list -keystore "$KEYSTORE_PATH" -storepass android -alias androiddebugkey
-          echo "Verified debug.keystore matches signingConfigs.debugConfig (\${rootDir}/debug.keystore, alias=androiddebugkey)."
+          rm -rf app/build/outputs/apk/debug
+          ./gradlew :app:assembleDebug --console=plain --stacktrace
 
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --console=plain --stacktrace
-
-      - name: Verify Debug APK artifact, integrity & signature
-        id: verify_debug
+      # ── Stage 8: APK Verification ───────────────────────────────────────────
+      - name: "Stage 8 — Debug APK verification"
+        id: stage8
         shell: bash
         run: |
           set -euo pipefail
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
           if [ ! -s "$APK_PATH" ]; then
-            echo "::error::Expected Debug APK not found at $APK_PATH"
+            echo "::error::Debug APK missing or empty at $APK_PATH"
             exit 1
           fi
-          ls -lh "$APK_PATH"
-          unzip -t "$APK_PATH" > /dev/null
-          APKSIGNER="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --verbose "$APK_PATH" | head -n 12
-          else
-            echo "::warning::apksigner not found in build-tools; skipped signature verification."
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          BUILD_TOOLS_DIR="$(find "$SDK_DIR/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          AAPT2="$BUILD_TOOLS_DIR/aapt2"
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+          if [ ! -x "$AAPT2" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "::error::aapt2 or apksigner not found in $BUILD_TOOLS_DIR"
+            exit 1
           fi
-          SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
-          echo "debug_sha256=$SHA256" >> "$GITHUB_OUTPUT"
-          {
-            echo "### Debug APK Built & Verified"
-            echo "- **Path:** \`$APK_PATH\`"
-            echo "- **SHA-256:** \`$SHA256\`"
-            echo "- **ZIP Integrity:** OK"
-          } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload Debug APK artifact
+          echo "=== ZIP Integrity ==="
+          unzip -t "$APK_PATH" > /dev/null
+
+          echo "=== Manifest & Package Audit ==="
+          BADGING="$("$AAPT2" dump badging "$APK_PATH")"
+          printf '%s\n' "$BADGING" | grep -E "^package:|sdkVersion:|targetSdkVersion:|uses-permission:|application-label:"
+          ACTUAL_PKG="$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
+          VERSION_CODE="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")"
+          VERSION_NAME="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
+          TARGET_SDK="$(printf '%s\n' "$BADGING" | sed -n "s/^targetSdkVersion:'\([^']*\)'.*/\1/p")"
+
+          if [ "$ACTUAL_PKG" != "$EXPECTED_PACKAGE" ]; then
+            echo "::error::Package mismatch! Expected=$EXPECTED_PACKAGE, Actual=$ACTUAL_PKG"
+            exit 1
+          fi
+          if printf '%s\n' "$BADGING" | grep -q "android.permission.INTERNET"; then
+            echo "::error::Offline-first violation: android.permission.INTERNET found in APK!"
+            exit 1
+          fi
+
+          echo "=== Signature Verification ==="
+          "$APKSIGNER" verify --verbose "$APK_PATH" | tee ci-artifacts/apksigner-debug.txt
+
+          SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
+          SIZE_BYTES="$(stat -c%s "$APK_PATH")"
+          printf '%s  app-debug.apk\n' "$SHA256" > ci-artifacts/app-debug.apk.sha256
+
+          cat > ci-artifacts/build-metadata.json <<EOF
+          {
+            "pipeline": "debug-pipeline",
+            "commit": "$GITHUB_SHA",
+            "short_sha": "${{ steps.meta.outputs.short_sha }}",
+            "run_id": "$GITHUB_RUN_ID",
+            "package": "$ACTUAL_PKG",
+            "version_name": "$VERSION_NAME",
+            "version_code": "$VERSION_CODE",
+            "target_sdk": "$TARGET_SDK",
+            "apk_size_bytes": $SIZE_BYTES,
+            "apk_sha256": "$SHA256",
+            "built_at_utc": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          EOF
+          echo "debug_sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "APK verification passed: $ACTUAL_PKG v$VERSION_NAME ($VERSION_CODE), SHA-256=$SHA256"
+
+      # ── Stage 9: Artifact Generation & Upload ───────────────────────────────
+      - name: "Stage 9a — Upload verified Debug APK"
+        id: stage9_apk
+        if: steps.stage8.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: drago-dino-ai-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: drago-dino-ai-debug-apk-${{ steps.meta.outputs.artifact_suffix }}
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            ci-artifacts/app-debug.apk.sha256
+            ci-artifacts/build-metadata.json
           if-no-files-found: error
           retention-days: 30
 
-      - name: Run unit & Robolectric tests
-        run: ./gradlew :app:testDebugUnitTest --console=plain
-
-      - name: Run Android Lint
-        run: ./gradlew :app:lintDebug --console=plain
-
-      - name: Upload Lint report
+      - name: "Stage 9b — Upload reports & diagnostics"
+        id: stage9_reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: lint-results-debug
-          path: app/build/reports/lint-results-debug.html
-          if-no-files-found: ignore
+          name: drago-dino-ai-reports-${{ steps.meta.outputs.artifact_suffix }}
+          path: ci-artifacts/
+          if-no-files-found: warn
           retention-days: 14
 
-      - name: Check optional release signing secrets
-        id: check_release_secrets
+      # ── Stage 10: Final Pipeline Status Gate ────────────────────────────────
+      - name: "Stage 10 — Final pipeline result summary"
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          status_icon() {
+            case "$1" in
+              success) echo "PASS" ;;
+              failure) echo "FAIL" ;;
+              cancelled) echo "CANCELLED" ;;
+              *) echo "SKIPPED" ;;
+            esac
+          }
+          S1="${{ steps.stage1.outcome }}"
+          S2="${{ steps.stage2.outcome }}"
+          S3="${{ steps.stage3.outcome }}"
+          S4="${{ steps.stage4.outcome }}"
+          S5="${{ steps.stage5.outcome }}"
+          S6="${{ steps.stage6.outcome }}"
+          S7="${{ steps.stage7.outcome }}"
+          S8="${{ steps.stage8.outcome }}"
+          S9="${{ steps.stage9_apk.outcome }}"
+          {
+            echo "## DRAGO DINO AI CI/CD Pipeline Summary"
+            echo "- **Commit:** \`$GITHUB_SHA\` | **Run:** \`$GITHUB_RUN_ID\`"
+            echo ""
+            echo "| Stage | Status |"
+            echo "| --- | --- |"
+            echo "| 1. Repository validation | **$(status_icon "$S1")** |"
+            echo "| 2. Environment validation | **$(status_icon "$S2")** |"
+            echo "| 3. Dependency validation | **$(status_icon "$S3")** |"
+            echo "| 4. Static analysis | **$(status_icon "$S4")** |"
+            echo "| 5. Unit & Robolectric tests | **$(status_icon "$S5")** |"
+            echo "| 6. Android Lint | **$(status_icon "$S6")** |"
+            echo "| 7. Clean Debug build | **$(status_icon "$S7")** |"
+            echo "| 8. APK verification | **$(status_icon "$S8")** |"
+            echo "| 9. Debug APK upload | **$(status_icon "$S9")** |"
+            echo ""
+            echo "> Note: A green CI result verifies automated checks only. Physical-device testing on Infinix X6857B (Android 16) against live \`chrome://dino\` remains a separate required check."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          for st in "$S1" "$S2" "$S3" "$S4" "$S5" "$S6" "$S7" "$S8" "$S9"; do
+            if [ "$st" != "success" ]; then
+              echo "::error::Mandatory CI/CD stage did not succeed (status=$st)."
+              exit 1
+            fi
+          done
+
+  release-pipeline:
+    name: Signed Release APK Pipeline (Secrets Required)
+    runs-on: ubuntu-latest
+    needs: debug-pipeline
+    timeout-minutes: 30
+    if: github.event_name != 'pull_request'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check release signing secrets
+        id: check_secrets
         shell: bash
         env:
           KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
@@ -157,19 +408,47 @@ jobs:
           CLEAN_KEY_PW="$(printf '%s' "${KEY_PASSWORD:-}" | tr -d '\r\n')"
           if [ -n "$CLEAN_B64" ] && [ -n "$CLEAN_STORE_PW" ] && [ -n "$CLEAN_KEY_PW" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::Release signing secrets detected; attempting optional signed release build."
+            echo "::notice::Release signing secrets present; proceeding with signed release build."
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Optional release signing secrets are missing (RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD). Skipping signed release build safely."
+            echo "::notice::Release signing secrets are not configured (RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD). Signed release APK skipped without affecting Debug CI."
             {
-              echo "### Signed Release APK Skipped"
-              echo "Optional release signing secrets are not configured. Debug APK build succeeded."
+              echo "### Release Pipeline — Skipped"
+              echo "Missing one or more required GitHub Secrets: \`RELEASE_KEYSTORE_BASE64\`, \`STORE_PASSWORD\`, \`KEY_PASSWORD\`. No fake signature was generated."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Decode and validate optional release keystore
-        id: validate_release_keystore
-        if: steps.check_release_secrets.outputs.enabled == 'true'
+      - name: Set up JDK 21 (Temurin)
+        if: steps.check_secrets.outputs.enabled == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Android SDK
+        if: steps.check_secrets.outputs.enabled == 'true'
+        uses: android-actions/setup-android@v3
+
+      - name: Install required Android SDK packages
+        if: steps.check_secrets.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          SDK_MANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDK_MANAGER" --licenses > /dev/null
+          "$SDK_MANAGER" "platform-tools" "build-tools;${EXPECTED_BUILD_TOOLS}" "${TARGET_PLATFORM}" "${TARGET_BUILD_TOOLS}"
+
+      - name: Set up Gradle
+        if: steps.check_secrets.outputs.enabled == 'true'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+          cache-read-only: true
+
+      - name: Decode & validate release keystore
+        id: validate_keystore
+        if: steps.check_secrets.outputs.enabled == 'true'
         shell: bash
         env:
           KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
@@ -178,79 +457,67 @@ jobs:
           set -euo pipefail
           KEYSTORE_FILE="$RUNNER_TEMP/my-upload-key.jks"
           rm -f "$KEYSTORE_FILE"
-          if ! printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_FILE" 2>/dev/null; then
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            rm -f "$KEYSTORE_FILE"
-            echo "::warning::RELEASE_KEYSTORE_BASE64 could not be decoded as valid base64. Skipping optional signed release build."
-            exit 0
-          fi
+          printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_FILE"
           if [ ! -s "$KEYSTORE_FILE" ]; then
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            rm -f "$KEYSTORE_FILE"
-            echo "::warning::Decoded release keystore file is empty. Skipping optional signed release build."
-            exit 0
+            echo "::error::Decoded release keystore is empty."
+            exit 1
           fi
-          if ! keytool -list -keystore "$KEYSTORE_FILE" -storepass:env STORE_PASSWORD -alias upload > /dev/null 2>&1; then
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            rm -f "$KEYSTORE_FILE"
-            echo "::warning::Release keystore validation failed (invalid keystore, wrong STORE_PASSWORD, or missing 'upload' alias). Skipping optional signed release build."
-            exit 0
-          fi
+          keytool -list -keystore "$KEYSTORE_FILE" -storepass:env STORE_PASSWORD -alias upload > /dev/null
           echo "keystore_path=$KEYSTORE_FILE" >> "$GITHUB_OUTPUT"
-          echo "ready=true" >> "$GITHUB_OUTPUT"
-          echo "Optional release keystore decoded and validated successfully."
 
-      - name: Build optional Signed Release APK
-        id: build_release
-        if: steps.validate_release_keystore.outputs.ready == 'true'
-        continue-on-error: true
+      - name: Build Signed Release APK
+        if: steps.validate_keystore.outcome == 'success'
         shell: bash
         env:
-          KEYSTORE_PATH: ${{ steps.validate_release_keystore.outputs.keystore_path }}
+          KEYSTORE_PATH: ${{ steps.validate_keystore.outputs.keystore_path }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          chmod +x ./gradlew
+          rm -rf app/build/outputs/apk/release
           ./gradlew :app:assembleRelease --console=plain --stacktrace
 
-      - name: Verify optional Signed Release APK
+      - name: Verify Signed Release APK
         id: verify_release
-        if: steps.validate_release_keystore.outputs.ready == 'true' && steps.build_release.outcome == 'success'
+        if: steps.validate_keystore.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
           RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
-          if [ -s "$RELEASE_APK" ]; then
-            ls -lh "$RELEASE_APK"
-            SHA256="$(sha256sum "$RELEASE_APK" | awk '{print $1}')"
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            {
-              echo "### Signed Release APK Built Successfully"
-              echo "- **Path:** \`$RELEASE_APK\`"
-              echo "- **SHA-256:** \`$SHA256\`"
-            } >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Signed release build finished without producing $RELEASE_APK."
+          if [ ! -s "$RELEASE_APK" ]; then
+            echo "::error::Expected signed release APK not found at $RELEASE_APK"
+            exit 1
           fi
-
-      - name: Report skipped optional release failure
-        if: steps.validate_release_keystore.outputs.ready == 'true' && steps.build_release.outcome != 'success'
-        shell: bash
-        run: |
-          echo "::warning::Optional signed release build failed; workflow preserved because Debug APK succeeded. Review release signing configuration/secrets."
-          {
-            echo "### Signed Release APK Failed (Non-blocking)"
-            echo "Optional release signing failed; check keystore password/alias (\`upload\`) and secrets. Debug APK build succeeded."
-          } >> "$GITHUB_STEP_SUMMARY"
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          BUILD_TOOLS_DIR="$(find "$SDK_DIR/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          unzip -t "$RELEASE_APK" > /dev/null
+          BADGING="$("$BUILD_TOOLS_DIR/aapt2" dump badging "$RELEASE_APK")"
+          ACTUAL_PKG="$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
+          if [ "$ACTUAL_PKG" != "$EXPECTED_PACKAGE" ]; then
+            echo "::error::Release APK package mismatch: $ACTUAL_PKG"
+            exit 1
+          fi
+          if printf '%s\n' "$BADGING" | grep -q "android.permission.INTERNET"; then
+            echo "::error::Offline-first violation in release APK."
+            exit 1
+          fi
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose "$RELEASE_APK" | head -n 12
+          mkdir -p ci-release
+          SHA256="$(sha256sum "$RELEASE_APK" | awk '{print $1}')"
+          printf '%s  app-release.apk\n' "$SHA256" > ci-release/app-release.apk.sha256
+          echo "### Signed Release APK Verified" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **SHA-256:** \`$SHA256\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Signed Release APK artifact
-        if: steps.verify_release.outputs.exists == 'true'
+        if: steps.verify_release.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: drago-dino-ai-release-apk
-          path: app/build/outputs/apk/release/app-release.apk
-          if-no-files-found: warn
+          name: drago-dino-ai-release-apk-${{ github.sha }}-${{ github.run_id }}
+          path: |
+            app/build/outputs/apk/release/app-release.apk
+            ci-release/app-release.apk.sha256
+          if-no-files-found: error
           retention-days: 30
 
       - name: Clean up temporary release keystore
