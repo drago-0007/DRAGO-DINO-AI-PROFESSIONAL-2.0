@@ -35,7 +35,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Prepare release metadata
         id: meta
@@ -91,7 +91,7 @@ jobs:
 
       - name: Set up JDK 21 (Temurin)
         if: steps.guard.outputs.enabled == 'true'
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
@@ -100,15 +100,16 @@ jobs:
         if: steps.guard.outputs.enabled == 'true'
         uses: android-actions/setup-android@v4
         with:
-          licenses: 'true'
+          accept-android-sdk-licenses: true
           log-accepted-android-sdk-licenses: 'false'
           packages: 'platform-tools ${{ env.TARGET_PLATFORM }} ${{ env.TARGET_BUILD_TOOLS }}'
 
-      - name: Set up Gradle (read-only cache)
+      - name: Set up Gradle (read-only open-source cache)
         if: steps.guard.outputs.enabled == 'true'
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-home-cache-cleanup: true
+          cache-provider: basic
+          cache-cleanup: on-success
           cache-read-only: true
 
       - name: Verify required Android SDK packages
@@ -238,7 +239,7 @@ jobs:
 
       - name: Upload Signed Release APK artifact
         if: steps.verify_release.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: drago-dino-ai-release-apk-${{ steps.meta.outputs.artifact_suffix }}
           path: |

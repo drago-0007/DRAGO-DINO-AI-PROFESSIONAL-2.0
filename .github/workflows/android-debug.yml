@@ -29,7 +29,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Prepare CI metadata & artifact identifiers
         id: meta
@@ -105,7 +105,7 @@ jobs:
 
       # ── Stage 2: Toolchain & Android SDK Validation ─────────────────────────
       - name: Set up JDK 21 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
@@ -113,14 +113,15 @@ jobs:
       - name: Set up Android SDK (accepts licenses automatically)
         uses: android-actions/setup-android@v4
         with:
-          licenses: 'true'
+          accept-android-sdk-licenses: true
           log-accepted-android-sdk-licenses: 'false'
           packages: 'platform-tools ${{ env.TARGET_PLATFORM }} ${{ env.TARGET_BUILD_TOOLS }}'
 
-      - name: Set up Gradle (branch-safe cache)
-        uses: gradle/actions/setup-gradle@v4
+      - name: Set up Gradle (branch-safe open-source cache)
+        uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-home-cache-cleanup: true
+          cache-provider: basic
+          cache-cleanup: on-success
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
       - name: "Stage 2 — Toolchain & SDK validation"
@@ -135,7 +136,7 @@ jobs:
             exit 1
           fi
 
-          # Verify required SDK components installed by setup-android@v4 exist (no redundant yes | sdkmanager --licenses!)
+          # Verify required SDK components installed by setup-android@v4 exist
           if [ ! -d "$SDK_DIR/platform-tools" ]; then
             echo "::error::Android platform-tools directory missing under $SDK_DIR"
             exit 1
@@ -237,7 +238,7 @@ jobs:
             tr -d '[:space:]' < "$GITHUB_WORKSPACE/debug.keystore.base64" | base64 --decode > "$KEYSTORE_PATH"
             SIGNING_MODE="persistent_repo_debug_base64"
           else
-            echo "::warning::No persistent debug keystore secret or debug.keystore.base64 found. Generating an EPHEMERAL debug keystore — APKs from this run are NOT upgrade-compatible with prior installs."
+            echo "::warning::No persistent debug keystore secret (DEBUG_KEYSTORE_BASE64) or debug.keystore.base64 found. Generating an EPHEMERAL debug keystore — this APK is new-install-only and NOT upgrade-compatible with prior installs."
             rm -f "$KEYSTORE_PATH"
             keytool -genkeypair -noprompt \
               -keystore "$KEYSTORE_PATH" \
@@ -246,7 +247,7 @@ jobs:
               -keypass android \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
-            SIGNING_MODE="ephemeral_non_upgrade_compatible"
+            SIGNING_MODE="ephemeral_new_install_only"
           fi
 
           keytool -list -keystore "$KEYSTORE_PATH" -storepass android -alias androiddebugkey > /dev/null
@@ -446,7 +447,7 @@ jobs:
       - name: "Stage 10a — Upload verified Debug APK"
         id: stage10_apk
         if: steps.stage9.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: drago-dino-ai-debug-apk-${{ steps.meta.outputs.artifact_suffix }}
           path: |
@@ -459,7 +460,7 @@ jobs:
       - name: "Stage 10b — Upload reports & diagnostics"
         id: stage10_reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: drago-dino-ai-debug-reports-${{ steps.meta.outputs.artifact_suffix }}
           path: ci-artifacts/
@@ -520,8 +521,8 @@ jobs:
             echo "| 9. Verify Debug APK | **$(status_label "$S9")** |"
             echo "| 10. Upload Debug APK artifact | **$(status_label "$S10")** |"
             echo ""
-            if [ "${SIGNING_MODE:-}" = "ephemeral_non_upgrade_compatible" ]; then
-              echo "> **Warning:** Ephemeral debug keystore used. APKs from this run cannot upgrade over previously installed APKs."
+            if [ "${SIGNING_MODE:-}" = "ephemeral_new_install_only" ]; then
+              echo "> **Warning:** Ephemeral debug keystore used — this Debug APK is **new-install-only** and cannot upgrade over previously installed APKs. Configure \`DEBUG_KEYSTORE_BASE64\` for persistent upgrade-compatible debug signing."
             fi
             echo "> Note: Automated CI passing does NOT replace physical-device verification on Infinix X6857B (Android 16) against live \`chrome://dino\`."
           } >> "$GITHUB_STEP_SUMMARY"
@@ -542,10 +543,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 21 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
@@ -553,14 +554,15 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
-          licenses: 'true'
+          accept-android-sdk-licenses: true
           log-accepted-android-sdk-licenses: 'false'
           packages: 'platform-tools ${{ env.TARGET_PLATFORM }} ${{ env.TARGET_BUILD_TOOLS }}'
 
-      - name: Set up Gradle (read-only cache)
-        uses: gradle/actions/setup-gradle@v4
+      - name: Set up Gradle (read-only open-source cache)
+        uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-home-cache-cleanup: true
+          cache-provider: basic
+          cache-cleanup: on-success
           cache-read-only: true
 
       - name: Enable KVM group perms
@@ -582,6 +584,7 @@ jobs:
           elif [ -s "$GITHUB_WORKSPACE/debug.keystore.base64" ]; then
             tr -d '[:space:]' < "$GITHUB_WORKSPACE/debug.keystore.base64" | base64 --decode > "$KEYSTORE_PATH"
           else
+            echo "::warning::No persistent debug keystore secret (DEBUG_KEYSTORE_BASE64) or debug.keystore.base64 found. Generating an EPHEMERAL debug keystore for emulator tests (new-install-only)."
             keytool -genkeypair -noprompt \
               -keystore "$KEYSTORE_PATH" \
               -storepass android \
@@ -604,7 +607,7 @@ jobs:
 
       - name: Upload emulator test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: drago-dino-ai-androidtest-reports-${{ github.run_id }}
           path: |
