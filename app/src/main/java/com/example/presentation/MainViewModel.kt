@@ -11,6 +11,7 @@ import com.example.domain.SessionSettings
 import com.example.domain.SettingsRepository
 import com.example.platform.ChromePermissionProvider
 import com.example.platform.DinoSessionCoordinator
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -47,6 +48,8 @@ class MainViewModel(
     private val _permissions = MutableStateFlow(permissionProvider.snapshot(projectionActive = false))
     val permissions: StateFlow<PermissionSnapshot> = _permissions.asStateFlow()
 
+    private var historyJob: Job? = null
+
     private val _historyState = MutableStateFlow<HistoryUiState>(HistoryUiState.Loading)
     val historyState: StateFlow<HistoryUiState> = _historyState.asStateFlow()
 
@@ -62,7 +65,8 @@ class MainViewModel(
     }
 
     fun observeHistory() {
-        viewModelScope.launch {
+        historyJob?.cancel()
+        historyJob = viewModelScope.launch {
             _historyState.value = HistoryUiState.Loading
             sessionRepository.observeSessions()
                 .map { result ->

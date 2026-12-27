@@ -70,6 +70,11 @@ private val DragoLightColorScheme = lightColorScheme(
     onSurfaceVariant = LightTextSecondary,
     outline = LightLabOutline,
     outlineVariant = Color(0xFFD7E2DC),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF8FAF9),
+    surfaceContainer = LightLabSurface,
+    surfaceContainerHigh = Color(0xFFEEF3F0),
+    surfaceContainerHighest = LightLabSurfaceVariant,
 )
 
 val DragoShapes = Shapes(

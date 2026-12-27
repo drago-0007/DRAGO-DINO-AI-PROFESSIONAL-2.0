@@ -70,7 +70,9 @@ class ChromeDinoVisionDetector(
             recentConfidences.clear()
             recentGameMatches.clear()
             stagnantGameOverFrames = 0
+            lastObstacleHash = 0
             lastNearestObstacleLeft = null
+            lastNearestObstacleTsMs = 0L
         }
         lastWidth = frame.width
         lastHeight = frame.height
@@ -484,12 +486,12 @@ class ChromeDinoVisionDetector(
             when {
                 isGrounded && density >= 0.25f && aspectRatio <= 2.4f -> {
                     type = ObstacleType.CACTUS
-                    conf = (0.62f + if (aspectRatio <= 1.35f) 0.20f else 0.08f + if (density >= 0.40f) 0.10f else 0f)
+                    conf = (0.62f + (if (aspectRatio <= 1.35f) 0.20f else 0.08f) + (if (density >= 0.40f) 0.10f else 0f))
                         .coerceIn(0f, 0.96f)
                 }
                 isElevated && aspectRatio >= 0.95f && density in 0.20f..0.78f -> {
                     type = ObstacleType.BIRD
-                    conf = (0.60f + if (aspectRatio >= 1.25f) 0.20f else 0.08f + if (clearanceNorm >= 0.35f) 0.10f else 0f)
+                    conf = (0.60f + (if (aspectRatio >= 1.25f) 0.20f else 0.08f) + (if (clearanceNorm >= 0.35f) 0.10f else 0f))
                         .coerceIn(0f, 0.95f)
                 }
                 else -> {

@@ -119,7 +119,7 @@ class ChromeDinoVisionDetectorTest {
     }
 
     @Test
-    fun `double buffered converter reuses ring slots safely and rejects bad stride`() {
+    fun `triple buffered converter rotates three ring slots safely, resets cleanly, and rejects bad stride`() {
         val converter = RgbaToGrayscaleConverter(targetWidth = 160)
         val w = 160
         val h = 120
@@ -131,10 +131,31 @@ class ChromeDinoVisionDetectorTest {
         assertEquals(null, converter.convert(bytes, 100, 100, 4, 400, 1_000L))
         val frame1 = converter.convert(bytes, w, h, 4, w * 4, 1_000L)
         val frame2 = converter.convert(bytes, w, h, 4, w * 4, 1_100L)
+        val frame3 = converter.convert(bytes, w, h, 4, w * 4, 1_200L)
+        val frame4 = converter.convert(bytes, w, h, 4, w * 4, 1_300L)
         assertNotNull(frame1)
         assertNotNull(frame2)
+        assertNotNull(frame3)
+        assertNotNull(frame4)
         assertTrue(frame1!!.luma !== frame2!!.luma)
+        assertTrue(frame2.luma !== frame3!!.luma)
+        assertTrue(frame1.luma !== frame3.luma)
+        assertTrue(frame4!!.luma === frame1.luma)
         assertEquals(1L, frame1.frameSequence)
-        assertEquals(2L, frame2.frameSequence)
+        assertEquals(4L, frame4.frameSequence)
+
+        converter.reset()
+        val afterReset = converter.convert(bytes, w, h, 4, w * 4, 1_400L)
+        assertNotNull(afterReset)
+        assertEquals(1L, afterReset!!.frameSequence)
+    }
+
+    @Test
+    fun `orientation switch resets stagnant game over counter safely`() {
+        val detector = ChromeDinoVisionDetector(requiredStagnantGameOverFrames = 3)
+        detector.analyze(buildSyntheticDinoFrame(width = 240, height = 180, timestampMs = 1_000L, includeGameOver = true, includeCactus = true, obstacleX = 150))
+        detector.analyze(buildSyntheticDinoFrame(width = 240, height = 180, timestampMs = 1_100L, includeGameOver = true, includeCactus = true, obstacleX = 150))
+        val rotated = detector.analyze(buildSyntheticDinoFrame(width = 180, height = 240, timestampMs = 1_200L, includeGameOver = true, includeCactus = true, obstacleX = 110))
+        assertFalse(rotated.gameOverDetected)
     }
 }

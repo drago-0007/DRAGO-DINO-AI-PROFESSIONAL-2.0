@@ -10,7 +10,19 @@
 - **Feedback audio fix**: Fixed premature `ToneGenerator.release()` in `FeedbackManager` via delayed `Handler` cleanup and added persisted `soundVolume` (0–100).
 - **Database & settings**: Upgraded Room to **v2** with non-destructive `MIGRATION_1_2` adding `errorCode TEXT`; added `soundVolume`, `darkTheme`, and `showDiagnostics` to DataStore (removed unused `reducedMotion`).
 - **UI cleanup**: Simplified navigation to 3 tabs (**Home**, **History**, **Settings**), deleted `ControlScreen.kt`, `AboutScreen.kt`, and template `ExampleUnitTest.kt`, streamlined onboarding to 3 steps, added Smart Setup Checker, Calibration mini-badges, live dark/light theme, optional Diagnostics panel, and Privacy/Help/About dialogs.
-- **Lint & test verification**: Fixed all 5 `LocalContextGetResourceValueCall` errors in `MainActivity.kt` plus `DefaultLocale` and `ObsoleteSdkInt` warnings. Verified **22/22** unit + Robolectric API 36 tests and `lintDebug` (**0 errors, 114 warnings**).
+- **Full audit bug fixes**:
+  - `DinoCaptureService`: fixed `onTrimMemory()` so `TRIM_MEMORY_UI_HIDDEN (20)` no longer terminates capture when switching to Chrome (changed threshold check to `level == TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_COMPLETE`), and posted `recreateSurface()` resize/surface-swap/close/`converter.reset()` onto `captureHandler`.
+  - `FeedbackManager`: replaced with thread-safe version confining `ToneGenerator` creation, playback, and delayed release strictly to `mainHandler`.
+  - `ChromeDinoVisionDetector`: fixed Kotlin operator-precedence bug in `CACTUS`/`BIRD` confidence bonuses and reset `lastObstacleHash`/`lastNearestObstacleTsMs` on orientation/resolution changes.
+  - `MainViewModel`: tracked and cancelled prior `historyJob` in `observeHistory()` to prevent duplicate Room Flow collectors on Retry.
+  - Cleaned unused imports (`HomeScreen.kt`, `DinoSessionCoordinatorTest.kt`), removed **69 unused strings** from `strings.xml`, and emptied unused entries in `colors.xml`.
+- **Intelligent rebuild, concurrency hardening & tooling**:
+  - `FrameBuffer`: upgraded `RgbaToGrayscaleConverter` to a `@Synchronized` **3-slot triple-buffered ring buffer** to prevent concurrent frame overwrite tearing and teardown races.
+  - `DinoCaptureService`: protected `releaseCaptureResources()` with `resourceLock` against concurrent `projectionCallback.onStop()` / lifecycle teardown.
+  - `DinoSessionCoordinator`: wired `onResult(Boolean)` callback for jump/duck/restart gestures so `gesturesSent` and `lastActionTimestampMs` track actually completed gestures; injected `isChromeForegroundProvider` for deterministic testing.
+  - `HomeScreen` / `UiComponents` / `SettingsScreen` / `Theme`: fixed potential header/pill/dialog-button overlap under large font scales, gave inline diagnostics copy button a unique `diagnostics_panel_copy_button` testTag, and defined explicit `surfaceContainer*` tokens in `DragoLightColorScheme`.
+  - Added `tools/project_analyzer.py`, `tools/build_and_verify.sh`, `PROJECT_ANALYSIS.md`, `ARCHITECTURE.md`, `BUILD_GUIDE.md`, `TEST_REPORT.md`, and `BUG_REPORT.md`.
+- **Lint & test verification**: Static analyzer **0 errors, 0 warnings**; **25/25** unit + Robolectric API 36 tests; `lintDebug` (**0 errors, 42 warnings**).
 
 ## 1.0 (Initial Build)
 - Configured application ID `com.drago.dinoai`, project name `DRAGO DINO AI`, custom adaptive launcher icon, and bundled OFL fonts (`Space Grotesk`, `Inter`, `JetBrains Mono`).

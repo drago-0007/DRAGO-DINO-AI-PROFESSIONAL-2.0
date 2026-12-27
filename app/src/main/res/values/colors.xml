@@ -1,6 +1,2 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <color name="lab_void">#FF0B0F0E</color>
-    <color name="lab_emerald">#FF22C55E</color>
-    <color name="lab_cyan">#FF22D3EE</color>
-</resources>
+<resources />

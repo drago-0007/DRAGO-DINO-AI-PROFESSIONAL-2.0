@@ -32,25 +32,28 @@ class GrayscaleFrame(
 }
 
 /**
- * Thread-safe double-buffered RGBA_8888 to grayscale downsampler.
- * Uses a 2-slot ring buffer so the latest produced frame can safely be read
+ * Thread-safe triple-buffered RGBA_8888 to grayscale downsampler.
+ * Uses a 3-slot ring buffer so the latest produced frame can safely be read
  * by the single conflated vision consumer without sharing live write memory
- * and without allocating a fresh ByteArray on every frame!
+ * and without allocating a fresh ByteArray on every frame.
  */
 class RgbaToGrayscaleConverter(
     private val targetWidth: Int = GrayscaleFrame.DEFAULT_TARGET_WIDTH,
 ) {
-    private val ringBuffers = arrayOf(ByteArray(0), ByteArray(0))
+    private val ringBuffers = arrayOf(ByteArray(0), ByteArray(0), ByteArray(0))
     private var ringIndex = 0
     private var sequenceCounter = 0L
 
+    @Synchronized
     fun reset() {
-        ringBuffers[0] = ByteArray(0)
-        ringBuffers[1] = ByteArray(0)
+        for (i in ringBuffers.indices) {
+            ringBuffers[i] = ByteArray(0)
+        }
         ringIndex = 0
         sequenceCounter = 0L
     }
 
+    @Synchronized
     fun convert(
         buffer: ByteBuffer,
         srcWidth: Int,
@@ -74,7 +77,7 @@ class RgbaToGrayscaleConverter(
         val neededSize = outWidth * outHeight
 
         val slot = ringIndex
-        ringIndex = (ringIndex + 1) and 1
+        ringIndex = (ringIndex + 1) % ringBuffers.size
         var outArray = ringBuffers[slot]
         if (outArray.size != neededSize) {
             outArray = ByteArray(neededSize)

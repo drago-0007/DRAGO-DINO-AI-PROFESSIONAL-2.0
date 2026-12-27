@@ -210,13 +210,13 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(spacing.sm),
                 ) {
                     TextButton(onClick = { infoDialog = SettingsInfoDialog.PRIVACY }, modifier = Modifier.weight(1f)) {
-                        Text("Privacy")
+                        Text("Privacy", maxLines = 1)
                     }
                     TextButton(onClick = { infoDialog = SettingsInfoDialog.HELP }, modifier = Modifier.weight(1f)) {
-                        Text("Help")
+                        Text("Help", maxLines = 1)
                     }
                     TextButton(onClick = { infoDialog = SettingsInfoDialog.ABOUT }, modifier = Modifier.weight(1f)) {
-                        Text("About")
+                        Text("About", maxLines = 1)
                     }
                 }
             }

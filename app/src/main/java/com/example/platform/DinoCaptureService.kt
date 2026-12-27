@@ -58,6 +58,7 @@ class DinoCaptureService : Service() {
     private val converter = RgbaToGrayscaleConverter()
     private val isConverting = AtomicBoolean(false)
     private val startingInProgress = AtomicBoolean(false)
+    private val resourceLock = Any()
     private var lastProcessedMs = 0L
     private var lastWidth = 0
     private var lastHeight = 0
@@ -145,7 +146,8 @@ class DinoCaptureService : Service() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_COMPLETE) {
+        // TRIM_MEMORY_UI_HIDDEN (20) fires every time the user switches to Chrome — do NOT stop capture for it.
+        if (level == TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_COMPLETE) {
             releaseCaptureResources()
             appCoordinator()?.onCaptureError(ErrorCode.LOW_MEMORY, "Low memory release triggered")
             stopSelfCleanly()
@@ -230,19 +232,21 @@ class DinoCaptureService : Service() {
 
     private fun recreateSurface(capW: Int, capH: Int, densityDpi: Int) {
         val handler = captureHandler ?: return
-        val vd = virtualDisplay ?: return
-        runCatching {
-            val oldReader = imageReader
-            val newReader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
-            newReader.setOnImageAvailableListener(::handleIncomingImage, handler)
-            vd.resize(capW, capH, densityDpi)
-            vd.surface = newReader.surface
-            imageReader = newReader
-            lastWidth = capW
-            lastHeight = capH
-            oldReader?.setOnImageAvailableListener(null, null)
-            oldReader?.close()
-            converter.reset()
+        handler.post {
+            val vd = virtualDisplay ?: return@post
+            runCatching {
+                val oldReader = imageReader
+                val newReader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
+                newReader.setOnImageAvailableListener(::handleIncomingImage, handler)
+                vd.resize(capW, capH, densityDpi)
+                vd.surface = newReader.surface
+                imageReader = newReader
+                lastWidth = capW
+                lastHeight = capH
+                oldReader?.setOnImageAvailableListener(null, null)
+                oldReader?.close()
+                converter.reset()
+            }
         }
     }
 
@@ -323,22 +327,32 @@ class DinoCaptureService : Service() {
     }
 
     private fun releaseCaptureResources() {
-        runCatching { imageReader?.setOnImageAvailableListener(null, null) }
-        runCatching { virtualDisplay?.release() }
-        virtualDisplay = null
-        runCatching { imageReader?.close() }
-        imageReader = null
-        runCatching {
-            mediaProjection?.unregisterCallback(projectionCallback)
-            mediaProjection?.stop()
+        val reader: ImageReader?
+        val vd: VirtualDisplay?
+        val projection: MediaProjection?
+        val thread: HandlerThread?
+        synchronized(resourceLock) {
+            reader = imageReader
+            imageReader = null
+            vd = virtualDisplay
+            virtualDisplay = null
+            projection = mediaProjection
+            mediaProjection = null
+            thread = captureThread
+            captureThread = null
+            captureHandler = null
+            isConverting.set(false)
+            startingInProgress.set(false)
         }
-        mediaProjection = null
-        runCatching { captureThread?.quitSafely() }
-        captureThread = null
-        captureHandler = null
+        runCatching { reader?.setOnImageAvailableListener(null, null) }
+        runCatching { vd?.release() }
+        runCatching { reader?.close() }
+        runCatching {
+            projection?.unregisterCallback(projectionCallback)
+            projection?.stop()
+        }
+        runCatching { thread?.quitSafely() }
         converter.reset()
-        isConverting.set(false)
-        startingInProgress.set(false)
     }
 
     private fun stopSelfCleanly() {

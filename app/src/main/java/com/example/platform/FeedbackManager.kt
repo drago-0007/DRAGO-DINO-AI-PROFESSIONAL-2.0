@@ -11,8 +11,9 @@ import android.os.Vibrator
 import android.os.VibratorManager
 
 /**
- * Lightweight optional audio & haptic cue helper.
- * Respects user volume level (0..100) and releases ToneGenerator after tone playback finishes.
+ * Thread-safe optional audio & haptic cue helper.
+ * Confines all ToneGenerator lifecycle calls strictly to the main looper to prevent
+ * concurrent access between background coordinator calls and delayed release callbacks.
  */
 class FeedbackManager(
     context: Context,
@@ -21,6 +22,11 @@ class FeedbackManager(
     private val mainHandler = Handler(Looper.getMainLooper())
     private var activeGenerator: ToneGenerator? = null
     private var lastVolume: Int = -1
+    private val releaseRunnable = Runnable {
+        runCatching { activeGenerator?.release() }
+        activeGenerator = null
+        lastVolume = -1
+    }
 
     fun signalAction(soundEnabled: Boolean, volume: Int, hapticsEnabled: Boolean, durationMs: Long = 35L) {
         if (hapticsEnabled) vibrate(durationMs)
@@ -38,10 +44,10 @@ class FeedbackManager(
     }
 
     fun release() {
-        mainHandler.removeCallbacksAndMessages(null)
-        runCatching { activeGenerator?.release() }
-        activeGenerator = null
-        lastVolume = -1
+        mainHandler.post {
+            mainHandler.removeCallbacks(releaseRunnable)
+            releaseRunnable.run()
+        }
     }
 
     private fun vibrate(durationMs: Long) {
@@ -67,21 +73,17 @@ class FeedbackManager(
 
     private fun playTone(toneType: Int, volume: Int, durationMs: Int) {
         val safeVol = volume.coerceIn(1, 100)
-        runCatching {
-            if (activeGenerator == null || lastVolume != safeVol) {
-                activeGenerator?.release()
-                activeGenerator = ToneGenerator(AudioManager.STREAM_NOTIFICATION, safeVol)
-                lastVolume = safeVol
-            }
-            activeGenerator?.startTone(toneType, durationMs)
-            mainHandler.removeCallbacksAndMessages(null)
-            mainHandler.postDelayed({
-                runCatching {
+        mainHandler.post {
+            runCatching {
+                if (activeGenerator == null || lastVolume != safeVol) {
                     activeGenerator?.release()
-                    activeGenerator = null
-                    lastVolume = -1
+                    activeGenerator = ToneGenerator(AudioManager.STREAM_NOTIFICATION, safeVol)
+                    lastVolume = safeVol
                 }
-            }, durationMs + 120L)
+                activeGenerator?.startTone(toneType, durationMs)
+                mainHandler.removeCallbacks(releaseRunnable)
+                mainHandler.postDelayed(releaseRunnable, durationMs + 120L)
+            }
         }
     }
 }

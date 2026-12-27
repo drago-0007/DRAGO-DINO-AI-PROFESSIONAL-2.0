@@ -53,6 +53,9 @@ class DinoSessionCoordinator(
     private val controllerProvider: () -> GameController? = {
         DinoAccessibilityService.currentController()
     },
+    private val isChromeForegroundProvider: () -> Boolean = {
+        DinoAccessibilityService.isChromeForeground.value
+    },
     private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -161,7 +164,7 @@ class DinoSessionCoordinator(
             stateLock.withLock {
                 if (emergencyStopped.get()) return@withLock
                 val mode = effectiveControlMode()
-                val next = if (mode == ControlMode.ASSISTED_GESTURE && !DinoAccessibilityService.isChromeForeground.value) {
+                val next = if (mode == ControlMode.ASSISTED_GESTURE && !isChromeForegroundProvider()) {
                     EngineState.WAITING_FOR_CHROME
                 } else {
                     EngineState.CALIBRATING
@@ -271,7 +274,7 @@ class DinoSessionCoordinator(
                 minValidFrameTimestampMs.set(clockMs())
                 sessionGeneration.incrementAndGet()
                 val mode = effectiveControlMode()
-                val next = if (mode == ControlMode.ASSISTED_GESTURE && !DinoAccessibilityService.isChromeForeground.value) {
+                val next = if (mode == ControlMode.ASSISTED_GESTURE && !isChromeForegroundProvider()) {
                     EngineState.WAITING_FOR_CHROME
                 } else {
                     EngineState.CALIBRATING
@@ -424,7 +427,7 @@ class DinoSessionCoordinator(
             val currentSettings = settings.value
             val mode = effectiveControlMode(currentSettings)
             val chromeForeground = if (mode == ControlMode.ASSISTED_GESTURE) {
-                DinoAccessibilityService.isChromeForeground.value
+                isChromeForegroundProvider()
             } else {
                 true
             }
@@ -517,7 +520,6 @@ class DinoSessionCoordinator(
                 emergencyStopped = emergencyStopped.get(),
             )
 
-            var gestureDispatched = false
             if (decision.shouldPauseLowConfidence && stateMachine.currentState == EngineState.RUNNING) {
                 acceptingFrames.set(false)
                 if (now - lastLowConfidenceWarningMs > 1800L) {
@@ -546,17 +548,35 @@ class DinoSessionCoordinator(
                     }
                     return@withLock
                 }
+                val onGestureResult: (Boolean) -> Unit = { succeeded ->
+                    if (succeeded && capturedGen == sessionGeneration.get() && !emergencyStopped.get()) {
+                        _snapshot.update { prev ->
+                            prev.copy(
+                                gesturesSent = prev.gesturesSent + 1,
+                                lastActionTimestampMs = now,
+                            )
+                        }
+                    }
+                }
                 when (decision.action) {
-                    DinoAction.JUMP -> controller.performJump(decision.targetXNorm, decision.targetYNorm)
+                    DinoAction.JUMP -> controller.performJump(
+                        normalizedX = decision.targetXNorm,
+                        normalizedY = decision.targetYNorm,
+                        onResult = onGestureResult,
+                    )
                     DinoAction.DUCK -> controller.performDuck(
                         normalizedX = decision.targetXNorm,
                         normalizedStartY = (decision.targetYNorm - 0.08f).coerceIn(0.28f, 0.70f),
                         normalizedEndY = (decision.targetYNorm + 0.16f).coerceIn(0.45f, 0.85f),
+                        onResult = onGestureResult,
                     )
-                    DinoAction.RESTART_TAP -> controller.performRestartTap(decision.targetXNorm, decision.targetYNorm)
+                    DinoAction.RESTART_TAP -> controller.performRestartTap(
+                        normalizedX = decision.targetXNorm,
+                        normalizedY = decision.targetYNorm,
+                        onResult = onGestureResult,
+                    )
                     DinoAction.NONE -> Unit
                 }
-                gestureDispatched = true
             }
 
             _snapshot.update { prev ->
@@ -568,9 +588,7 @@ class DinoSessionCoordinator(
                     calibration = calibration,
                     lastEventMessage = decision.reason,
                     framesAnalyzed = prev.framesAnalyzed + 1,
-                    gesturesSent = prev.gesturesSent + if (gestureDispatched) 1 else 0,
                     lastAction = if (decision.action != DinoAction.NONE) decision.action else prev.lastAction,
-                    lastActionTimestampMs = if (gestureDispatched) now else prev.lastActionTimestampMs,
                     confidenceSum = if (confValid) prev.confidenceSum + detection.confidence else prev.confidenceSum,
                     confidenceSamples = if (confValid) prev.confidenceSamples + 1 else prev.confidenceSamples,
                     manualCueAction = if (mode == ControlMode.MANUAL_ASSIST) decision.action else DinoAction.NONE,

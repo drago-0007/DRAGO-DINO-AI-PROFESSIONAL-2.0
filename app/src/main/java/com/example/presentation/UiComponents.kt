@@ -104,6 +104,7 @@ fun StatusPill(
                 style = MaterialTheme.typography.labelMedium,
                 color = color,
                 fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
             )
         }
     }
@@ -212,7 +213,10 @@ fun ErrorBanner(
                     .padding(top = 2.dp)
                     .size(20.dp),
             )
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Text(
                     text = stringResource(msgRes),
                     style = MaterialTheme.typography.titleSmall,
