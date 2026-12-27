@@ -59,12 +59,17 @@
     <string name="home_guide_step_2">2. Visit chrome://dino in the address bar (or disconnect network on any page).</string>
     <string name="home_guide_step_3">3. Return here and tap Start on Home to authorize screen capture.</string>
     <string name="home_open_chrome_button">Open Chrome</string>
+    <string name="home_copy_dino_url_button">Copy Dino URL</string>
+    <string name="home_dino_url_copied">Copied chrome://dino — paste it into Chrome\'s address bar.</string>
+    <string name="home_dino_url_copy_failed">Could not copy URL to clipboard.</string>
     <string name="home_enable_accessibility">Enable</string>
     <string name="home_allow_notifications">Allow</string>
     <string name="home_hero_cd">Minimal dark gothic DEMON CASTLE emblem against a charcoal horizon</string>
     <string name="home_chrome_launch_failed">Could not open Chrome automatically. Please open it from your launcher.</string>
     <string name="home_chrome_dino_intent_sent">Opening Chrome — if Dino is not shown, type chrome://dino in the address bar.</string>
     <string name="home_chrome_home_fallback">Chrome opened (blocked direct chrome://dino link). Type chrome://dino in the address bar.</string>
+    <string name="home_emergency_stopped_note">Last session ended via Emergency Stop — tap Start to authorize a new session.</string>
+    <string name="home_accessibility_setting_only_hint">Enabled in Android Settings, waiting for service connection.</string>
     <string name="shortcut_action_play_pause_cd">Toggle Pause or Resume Dino assistant</string>
     <string name="shortcut_action_stop_cd">Emergency Stop Dino assistant</string>
     <string name="shortcut_action_chrome_cd">Open Google Chrome Dino page</string>
@@ -130,6 +135,7 @@
     <string name="history_error_title">Local storage unavailable</string>
     <string name="history_retry">Retry</string>
     <string name="history_cleared_snackbar">Session history cleared</string>
+    <string name="history_clear_failed_snackbar">Could not clear history: %1$s</string>
     <string name="history_outcome_stopped">Stopped by user</string>
     <string name="history_outcome_game_over">Game over</string>
     <string name="history_outcome_permission_revoked">Capture revoked</string>
@@ -153,6 +159,7 @@
     <string name="settings_reset_confirm_body">Only your preferences will reset. Saved session history will NOT be erased.</string>
     <string name="settings_reset_confirm_yes">Reset Settings</string>
     <string name="settings_reset_done">Settings restored to defaults</string>
+    <string name="settings_save_failed_snackbar">Could not save settings: %1$s</string>
 
     <!-- About & Privacy Dialogs -->
     <string name="about_title">About &amp; Privacy</string>

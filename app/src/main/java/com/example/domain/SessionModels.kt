@@ -219,6 +219,7 @@ data class ControlSnapshot(
     val confidenceSamples: Int = 0,
     val manualCueAction: DinoAction = DinoAction.NONE,
     val lastSessionStopped: Boolean = false,
+    val lastStopWasEmergency: Boolean = false,
     val diagnostics: DiagnosticsMetrics = DiagnosticsMetrics(),
 ) {
     val isSessionActive: Boolean

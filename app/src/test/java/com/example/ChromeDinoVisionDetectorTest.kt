@@ -119,7 +119,7 @@ class ChromeDinoVisionDetectorTest {
     }
 
     @Test
-    fun `triple buffered converter rotates three ring slots safely, resets cleanly, and rejects bad stride`() {
+    fun `leased buffer pool prevents aliasing while held, reuses after release, and handles reset and bad stride`() {
         val converter = RgbaToGrayscaleConverter(targetWidth = 160)
         val w = 160
         val h = 120
@@ -132,6 +132,7 @@ class ChromeDinoVisionDetectorTest {
         val frame1 = converter.convert(bytes, w, h, 4, w * 4, 1_000L)
         val frame2 = converter.convert(bytes, w, h, 4, w * 4, 1_100L)
         val frame3 = converter.convert(bytes, w, h, 4, w * 4, 1_200L)
+        // All 3 pool slots are still leased — 4th frame MUST allocate an isolated snapshot instead of aliasing frame1.
         val frame4 = converter.convert(bytes, w, h, 4, w * 4, 1_300L)
         assertNotNull(frame1)
         assertNotNull(frame2)
@@ -140,14 +141,34 @@ class ChromeDinoVisionDetectorTest {
         assertTrue(frame1!!.luma !== frame2!!.luma)
         assertTrue(frame2.luma !== frame3!!.luma)
         assertTrue(frame1.luma !== frame3.luma)
-        assertTrue(frame4!!.luma === frame1.luma)
+        assertTrue(frame4!!.luma !== frame1.luma)
+        assertEquals(3, converter.activeLeasedCount())
+        assertEquals(1L, converter.overflowSnapshotCount())
         assertEquals(1L, frame1.frameSequence)
         assertEquals(4L, frame4.frameSequence)
 
+        // Release frame1 and verify the pool reuses it without allocating an overflow snapshot.
+        frame1.release()
+        assertTrue(frame1.isReleased())
+        frame1.release() // idempotent
+        assertEquals(2, converter.activeLeasedCount())
+        val frame5 = converter.convert(bytes, w, h, 4, w * 4, 1_350L)
+        assertNotNull(frame5)
+        assertTrue(frame5!!.luma === frame1.luma)
+        assertEquals(1L, converter.overflowSnapshotCount())
+
+        // Reset retires the current generation safely while remaining frames are still held.
         converter.reset()
+        assertEquals(0, converter.pooledSlotCount())
         val afterReset = converter.convert(bytes, w, h, 4, w * 4, 1_400L)
         assertNotNull(afterReset)
         assertEquals(1L, afterReset!!.frameSequence)
+        frame2.release()
+        frame3.release()
+        frame4.release()
+        frame5.release()
+        afterReset.release()
+        assertEquals(0, converter.activeLeasedCount())
     }
 
     @Test
@@ -157,5 +178,64 @@ class ChromeDinoVisionDetectorTest {
         detector.analyze(buildSyntheticDinoFrame(width = 240, height = 180, timestampMs = 1_100L, includeGameOver = true, includeCactus = true, obstacleX = 150))
         val rotated = detector.analyze(buildSyntheticDinoFrame(width = 180, height = 240, timestampMs = 1_200L, includeGameOver = true, includeCactus = true, obstacleX = 110))
         assertFalse(rotated.gameOverDetected)
+    }
+
+    @Test
+    fun `ignores chrome toolbar and navigation bar noise outside scan band`() {
+        val w = 240
+        val h = 180
+        val frame = buildSyntheticDinoFrame(width = w, height = h, timestampMs = 1_000L, includeCactus = true, obstacleX = 140)
+        // Paint dark toolbar on top 10% and nav bar on bottom 8%
+        for (y in 0 until (h * 0.10f).toInt()) {
+            for (x in 0 until w) {
+                frame.luma[y * w + x] = 20.toByte()
+            }
+        }
+        for (y in (h * 0.92f).toInt() until h) {
+            for (x in 0 until w) {
+                frame.luma[y * w + x] = 15.toByte()
+            }
+        }
+        val detector = ChromeDinoVisionDetector()
+        detector.analyze(frame)
+        val res2 = detector.analyze(buildSyntheticDinoFrame(width = w, height = h, timestampMs = 1_080L, includeCactus = true, obstacleX = 132))
+        assertTrue(res2.gameDetected)
+        assertTrue(res2.dinosaurDetected)
+    }
+
+    @Test
+    fun `ground line without dinosaur stays low confidence and does not lock game active`() {
+        val w = 240
+        val h = 180
+        val pixels = ByteArray(w * h) { 247.toByte() }
+        val groundY = (h * 0.68f).toInt()
+        for (x in 10 until w - 10) {
+            pixels[groundY * w + x] = 80.toByte()
+        }
+        val detector = ChromeDinoVisionDetector()
+        val r1 = detector.analyze(GrayscaleFrame(w, h, 1_000L, pixels))
+        val r2 = detector.analyze(GrayscaleFrame(w, h, 1_100L, pixels))
+        assertFalse(r1.gameDetected)
+        assertFalse(r2.gameDetected)
+        assertEquals(DetectionStatusTag.UNKNOWN, r2.statusTag)
+    }
+
+    @Test
+    fun `average analysis latency remains fast on synthetic frames`() {
+        val detector = ChromeDinoVisionDetector()
+        val startNs = System.nanoTime()
+        val frames = 20
+        for (i in 0 until frames) {
+            val frame = buildSyntheticDinoFrame(
+                timestampMs = 1_000L + i * 50L,
+                darkTheme = i >= 10,
+                includeCactus = i % 2 == 0,
+                includeBird = i % 2 == 1,
+                obstacleX = 150 - (i % 5) * 8,
+            )
+            detector.analyze(frame)
+        }
+        val avgMs = ((System.nanoTime() - startNs) / 1_000_000.0) / frames
+        assertTrue("Expected fast vision analysis, got ${avgMs}ms/frame", avgMs < 25.0)
     }
 }

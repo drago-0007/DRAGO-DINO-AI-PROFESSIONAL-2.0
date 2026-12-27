@@ -12,9 +12,12 @@ import com.example.domain.SettingsRepository
 import com.example.platform.ChromePermissionProvider
 import com.example.platform.DinoSessionCoordinator
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -25,6 +28,13 @@ sealed interface HistoryUiState {
     data object Loading : HistoryUiState
     data class Success(val sessions: List<SessionRecord>) : HistoryUiState
     data class Error(val message: String) : HistoryUiState
+}
+
+sealed interface UiMessage {
+    data object HistoryCleared : UiMessage
+    data class HistoryClearFailed(val detail: String?) : UiMessage
+    data object SettingsReset : UiMessage
+    data class SettingsSaveFailed(val detail: String?) : UiMessage
 }
 
 class MainViewModel(
@@ -47,6 +57,9 @@ class MainViewModel(
 
     private val _permissions = MutableStateFlow(permissionProvider.snapshot(projectionActive = false))
     val permissions: StateFlow<PermissionSnapshot> = _permissions.asStateFlow()
+
+    private val _uiMessages = MutableSharedFlow<UiMessage>(extraBufferCapacity = 8)
+    val uiMessages: SharedFlow<UiMessage> = _uiMessages.asSharedFlow()
 
     private var historyJob: Job? = null
 
@@ -85,74 +98,66 @@ class MainViewModel(
     }
 
     fun refreshPermissions() {
-        val snap = coordinator.snapshot.value
-        _permissions.value = permissionProvider.snapshot(projectionActive = snap.isSessionActive)
+        _permissions.value = permissionProvider.snapshot(
+            projectionActive = coordinator.isCaptureActive(),
+        )
         coordinator.refreshControlMode()
     }
 
-    fun completeOnboarding() {
+    private fun applySettingUpdate(transform: (SessionSettings) -> SessionSettings) {
         viewModelScope.launch {
-            settingsRepository.updateSettings { it.copy(onboardingCompleted = true) }
+            val result = settingsRepository.updateSettings(transform)
+            if (result.isFailure) {
+                _uiMessages.tryEmit(UiMessage.SettingsSaveFailed(result.exceptionOrNull()?.message))
+            }
         }
     }
 
-    fun replayOnboarding() {
-        viewModelScope.launch {
-            settingsRepository.updateSettings { it.copy(onboardingCompleted = false) }
-        }
-    }
+    fun completeOnboarding() = applySettingUpdate { it.copy(onboardingCompleted = true) }
 
-    fun updateSensitivity(value: Float) {
-        viewModelScope.launch { settingsRepository.updateSettings { it.copy(detectionSensitivity = value) } }
-    }
+    fun replayOnboarding() = applySettingUpdate { it.copy(onboardingCompleted = false) }
 
-    fun updateAutoRestart(enabled: Boolean) {
-        viewModelScope.launch { settingsRepository.updateSettings { it.copy(autoRestartEnabled = enabled) } }
-    }
+    fun updateSensitivity(value: Float) = applySettingUpdate { it.copy(detectionSensitivity = value) }
 
-    fun updateForceManualAssist(enabled: Boolean) {
-        viewModelScope.launch { settingsRepository.updateSettings { it.copy(forceManualAssist = enabled) } }
-    }
+    fun updateAutoRestart(enabled: Boolean) = applySettingUpdate { it.copy(autoRestartEnabled = enabled) }
 
-    fun updateMinCooldownMs(ms: Long) {
-        viewModelScope.launch { settingsRepository.updateSettings { it.copy(minActionCooldownMs = ms) } }
-    }
+    fun updateForceManualAssist(enabled: Boolean) = applySettingUpdate { it.copy(forceManualAssist = enabled) }
 
-    fun updateSoundEnabled(enabled: Boolean) {
-        viewModelScope.launch { settingsRepository.updateSettings { it.copy(soundEnabled = enabled) } }
-    }
+    fun updateMinCooldownMs(ms: Long) = applySettingUpdate { it.copy(minActionCooldownMs = ms) }
 
-    fun updateSoundVolume(volume: Int) {
-        viewModelScope.launch { settingsRepository.updateSettings { it.copy(soundVolume = volume) } }
-    }
+    fun updateSoundEnabled(enabled: Boolean) = applySettingUpdate { it.copy(soundEnabled = enabled) }
 
-    fun updateHapticsEnabled(enabled: Boolean) {
-        viewModelScope.launch { settingsRepository.updateSettings { it.copy(hapticsEnabled = enabled) } }
-    }
+    fun updateSoundVolume(volume: Int) = applySettingUpdate { it.copy(soundVolume = volume) }
 
-    fun updateDarkTheme(enabled: Boolean) {
-        viewModelScope.launch { settingsRepository.updateSettings { it.copy(darkTheme = enabled) } }
-    }
+    fun updateHapticsEnabled(enabled: Boolean) = applySettingUpdate { it.copy(hapticsEnabled = enabled) }
 
-    fun updateShowDiagnostics(enabled: Boolean) {
-        viewModelScope.launch { settingsRepository.updateSettings { it.copy(showDiagnostics = enabled) } }
-    }
+    fun updateDarkTheme(enabled: Boolean) = applySettingUpdate { it.copy(darkTheme = enabled) }
 
-    fun updateFloatingShortcutsEnabled(enabled: Boolean) {
-        viewModelScope.launch { settingsRepository.updateSettings { it.copy(floatingShortcutsEnabled = enabled) } }
-    }
+    fun updateShowDiagnostics(enabled: Boolean) = applySettingUpdate { it.copy(showDiagnostics = enabled) }
+
+    fun updateFloatingShortcutsEnabled(enabled: Boolean) =
+        applySettingUpdate { it.copy(floatingShortcutsEnabled = enabled) }
 
     fun resetSettingsOnly() {
-        viewModelScope.launch { settingsRepository.resetSettingsPreservingOnboarding() }
+        viewModelScope.launch {
+            val result = settingsRepository.resetSettingsPreservingOnboarding()
+            if (result.isSuccess) {
+                _uiMessages.tryEmit(UiMessage.SettingsReset)
+            } else {
+                _uiMessages.tryEmit(UiMessage.SettingsSaveFailed(result.exceptionOrNull()?.message))
+            }
+        }
     }
 
     fun clearHistory() {
         viewModelScope.launch {
             val result = sessionRepository.clearAllSessions()
-            if (result.isFailure) {
-                _historyState.value = HistoryUiState.Error(
-                    result.exceptionOrNull()?.message ?: "Could not clear history",
-                )
+            if (result.isSuccess) {
+                _uiMessages.tryEmit(UiMessage.HistoryCleared)
+            } else {
+                val msg = result.exceptionOrNull()?.message ?: "Could not clear history"
+                _historyState.value = HistoryUiState.Error(msg)
+                _uiMessages.tryEmit(UiMessage.HistoryClearFailed(msg))
             }
         }
     }

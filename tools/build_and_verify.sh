@@ -23,6 +23,7 @@ REQUIRED_FILES=(
   "gradle/wrapper/gradle-wrapper.properties"
   "gradle/wrapper/gradle-wrapper.jar"
   "gradlew"
+  "gradlew.bat"
   "app/src/main/AndroidManifest.xml"
   "tools/project_analyzer.py"
   "tools/build_and_verify.sh"
@@ -131,8 +132,8 @@ for f in xml_files:
     errors += int(r.attrib.get("errors", 0))
     skipped += int(r.attrib.get("skipped", 0))
 print(f"Test Summary: {tests} total, {failures} failures, {errors} errors, {skipped} skipped ({len(xml_files)} suites)")
-if tests == 0 or failures > 0 or errors > 0:
-    raise SystemExit("ERROR: Test verification failed.")
+if tests == 0 or failures > 0 or errors > 0 or skipped > 0:
+    raise SystemExit("ERROR: Test verification failed (zero tests, failures, errors, or skipped tests).")
 PY
 
 echo "=== [8/9] Run Android Lint & Assemble Debug APK ==="

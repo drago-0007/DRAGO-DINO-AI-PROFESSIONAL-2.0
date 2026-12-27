@@ -298,4 +298,206 @@ class DinoSessionCoordinatorTest {
         awaitCondition { coordinator.shouldAcceptFrames() }
         assertFalse(coordinator.snapshot.value.lastSessionStopped)
     }
+
+    @Test
+    fun `incomplete calibration cannot enter RUNNING even with GAME_ACTIVE tag`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val partialDetector = object : DinoDetector {
+            override fun reset() = Unit
+            override fun analyze(frame: GrayscaleFrame): DetectionResult = DetectionResult(
+                gameDetected = true,
+                dinosaurDetected = false, // missing dino -> calibration.isReady == false
+                obstacleCandidates = emptyList(),
+                gameOverDetected = false,
+                confidence = 0.90f,
+                frameTimestampMs = frame.timestampMs,
+                groundLineYNormalized = 0.68f,
+                isDarkThemeFrame = false,
+                diagnosticReason = "Partial match",
+                statusTag = DetectionStatusTag.GAME_ACTIVE,
+            )
+        }
+        var now = 60_000L
+        val coordinator = DinoSessionCoordinator(
+            detector = partialDetector,
+            sessionRepository = FakeSessionRepo(),
+            settingsRepository = FakeSettingsRepo(),
+            permissionProvider = ChromePermissionProvider(context),
+            feedbackManager = FeedbackManager(context),
+            isChromeForegroundProvider = { true },
+            isAccessibilityConnectedProvider = { false },
+            clockMs = { now },
+        )
+
+        coordinator.onProjectionStarted()
+        awaitCondition { coordinator.shouldAcceptFrames() }
+        now += 50L
+        coordinator.submitFrame(GrayscaleFrame(240, 180, now, ByteArray(240 * 180)))
+        awaitCondition { coordinator.snapshot.value.framesAnalyzed == 1 }
+        assertEquals(EngineState.CALIBRATING, coordinator.snapshot.value.engineState)
+        assertFalse(coordinator.snapshot.value.calibration.isReady)
+        coordinator.stopSession()
+    }
+
+    @Test
+    fun `detector exception does not kill consumer and pauses safely after 3 consecutive errors`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        var failCallsRemaining = 3
+        val flakyDetector = object : DinoDetector {
+            override fun reset() = Unit
+            override fun analyze(frame: GrayscaleFrame): DetectionResult {
+                if (failCallsRemaining > 0) {
+                    failCallsRemaining--
+                    throw IllegalStateException("Synthetic vision failure")
+                }
+                return FakeDetector().analyze(frame)
+            }
+        }
+        var now = 70_000L
+        val coordinator = DinoSessionCoordinator(
+            detector = flakyDetector,
+            sessionRepository = FakeSessionRepo(),
+            settingsRepository = FakeSettingsRepo(),
+            permissionProvider = ChromePermissionProvider(context),
+            feedbackManager = FeedbackManager(context),
+            isChromeForegroundProvider = { true },
+            isAccessibilityConnectedProvider = { false },
+            clockMs = { now },
+        )
+
+        coordinator.onProjectionStarted()
+        awaitCondition { coordinator.shouldAcceptFrames() }
+
+        repeat(3) { idx ->
+            now = 70_100L + idx * 50L
+            coordinator.submitFrame(GrayscaleFrame(240, 180, now, ByteArray(240 * 180)))
+            Thread.sleep(60)
+        }
+
+        awaitCondition { coordinator.snapshot.value.engineState == EngineState.PAUSED }
+        assertEquals(EngineState.PAUSED, coordinator.snapshot.value.engineState)
+        assertEquals(ErrorCode.INTERNAL_ERROR, coordinator.snapshot.value.activeError?.code)
+
+        // Consumer must still be alive after resuming once the detector recovers.
+        coordinator.resumeSession()
+        awaitCondition { coordinator.shouldAcceptFrames() }
+        now = 70_500L
+        coordinator.submitFrame(GrayscaleFrame(240, 180, now, ByteArray(240 * 180)))
+        awaitCondition { coordinator.snapshot.value.engineState == EngineState.RUNNING }
+        assertEquals(EngineState.RUNNING, coordinator.snapshot.value.engineState)
+        coordinator.stopSession()
+    }
+
+    @Test
+    fun `conflated mailbox releases displaced frames and increments droppedFrames accurately`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        var releasedCount = 0
+        val slowDetector = object : DinoDetector {
+            override fun reset() = Unit
+            override fun analyze(frame: GrayscaleFrame): DetectionResult {
+                Thread.sleep(80)
+                return FakeDetector().analyze(frame)
+            }
+        }
+        val coordinator = DinoSessionCoordinator(
+            detector = slowDetector,
+            sessionRepository = FakeSessionRepo(),
+            settingsRepository = FakeSettingsRepo(),
+            permissionProvider = ChromePermissionProvider(context),
+            feedbackManager = FeedbackManager(context),
+            isChromeForegroundProvider = { true },
+            isAccessibilityConnectedProvider = { false },
+            clockMs = { 80_000L },
+        )
+
+        coordinator.onProjectionStarted()
+        awaitCondition { coordinator.shouldAcceptFrames() }
+
+        for (i in 1..10) {
+            val frame = GrayscaleFrame(
+                width = 240,
+                height = 180,
+                timestampMs = 80_000L + i * 10L,
+                luma = ByteArray(240 * 180),
+                onRelease = { releasedCount++ },
+            )
+            coordinator.submitFrame(frame)
+        }
+
+        awaitCondition(timeoutMs = 2_000L) { releasedCount == 10 }
+        assertEquals(10, releasedCount)
+        assertTrue(
+            "Expected droppedFrames > 0 when flooding slow consumer, got ${coordinator.snapshot.value.diagnostics.droppedFrames}",
+            coordinator.snapshot.value.diagnostics.droppedFrames > 0,
+        )
+        coordinator.stopSession()
+    }
+
+    @Test
+    fun `normal stop vs emergency stop preserve distinct semantics and invoke release callback once`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        var releaseInvocations = 0
+        val coordinator = DinoSessionCoordinator(
+            sessionRepository = FakeSessionRepo(),
+            settingsRepository = FakeSettingsRepo(),
+            permissionProvider = ChromePermissionProvider(context),
+            feedbackManager = FeedbackManager(context),
+            clockMs = { 90_000L },
+            onReleaseCaptureRequested = { releaseInvocations++ },
+        )
+
+        // Normal Stop
+        coordinator.onProjectionStarted()
+        awaitCondition { coordinator.shouldAcceptFrames() }
+        coordinator.stopSession(reasonMessage = "Normal stop")
+        awaitCondition { coordinator.snapshot.value.engineState == EngineState.IDLE }
+        assertTrue(coordinator.snapshot.value.lastSessionStopped)
+        assertFalse(coordinator.snapshot.value.lastStopWasEmergency)
+        assertEquals(1, releaseInvocations)
+
+        // Emergency Stop
+        coordinator.onProjectionStarted()
+        awaitCondition { coordinator.shouldAcceptFrames() }
+        coordinator.emergencyStop("Emergency stop")
+        awaitCondition { coordinator.snapshot.value.engineState == EngineState.IDLE }
+        assertTrue(coordinator.snapshot.value.lastSessionStopped)
+        assertTrue(coordinator.snapshot.value.lastStopWasEmergency)
+        assertEquals(2, releaseInvocations)
+    }
+
+    @Test
+    fun `recordSession failure logs STORAGE_UNAVAILABLE in diagnostics without crashing`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val failingRepo = object : SessionRepository {
+            override fun observeSessions(): Flow<Result<List<SessionRecord>>> = flowOf(Result.success(emptyList()))
+            override suspend fun recordSession(record: SessionRecord): Result<Unit> =
+                Result.failure(RuntimeException("Disk full"))
+            override suspend fun clearAllSessions(): Result<Unit> = Result.success(Unit)
+        }
+        var now = 95_000L
+        val coordinator = DinoSessionCoordinator(
+            detector = FakeDetector(),
+            sessionRepository = failingRepo,
+            settingsRepository = FakeSettingsRepo(),
+            permissionProvider = ChromePermissionProvider(context),
+            feedbackManager = FeedbackManager(context),
+            isChromeForegroundProvider = { true },
+            isAccessibilityConnectedProvider = { false },
+            clockMs = { now },
+        )
+
+        coordinator.onProjectionStarted()
+        awaitCondition { coordinator.shouldAcceptFrames() }
+        now += 50L
+        coordinator.submitFrame(GrayscaleFrame(240, 180, now, ByteArray(240 * 180)))
+        awaitCondition { coordinator.snapshot.value.framesAnalyzed == 1 }
+
+        coordinator.stopSession()
+        awaitCondition {
+            coordinator.snapshot.value.diagnostics.recentErrorCodes.contains(ErrorCode.STORAGE_UNAVAILABLE.wireCode)
+        }
+        assertTrue(
+            coordinator.snapshot.value.diagnostics.recentErrorCodes.contains(ErrorCode.STORAGE_UNAVAILABLE.wireCode),
+        )
+    }
 }

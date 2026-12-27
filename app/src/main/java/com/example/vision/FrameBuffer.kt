@@ -1,9 +1,17 @@
 package com.example.vision
 
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Immutable-semantics grayscale luminance frame stored transiently in RAM.
+ * Grayscale luminance frame stored transiently in RAM.
+ *
+ * Ownership contract:
+ * - While un-released, [luma] is exclusively owned by the consumer and is NEVER overwritten
+ *   by [RgbaToGrayscaleConverter].
+ * - Consumers should call [release] (or [close] via `use {}`) once finished analyzing the frame
+ *   so pooled buffers can be recycled without allocation churn.
+ * - Calling [release] more than once is a safe no-op.
  */
 class GrayscaleFrame(
     val width: Int,
@@ -11,12 +19,25 @@ class GrayscaleFrame(
     val timestampMs: Long,
     val luma: ByteArray,
     val frameSequence: Long = 0L,
-) {
+    private val onRelease: (() -> Unit)? = null,
+) : AutoCloseable {
+    private val released = AtomicBoolean(false)
+
     val isValid: Boolean
         get() = width >= MIN_WIDTH &&
             height >= MIN_HEIGHT &&
             timestampMs > 0L &&
             luma.size == width * height
+
+    fun isReleased(): Boolean = released.get()
+
+    fun release() {
+        if (released.compareAndSet(false, true)) {
+            onRelease?.invoke()
+        }
+    }
+
+    override fun close() = release()
 
     fun luminanceAt(x: Int, y: Int): Int {
         val ix = x.coerceIn(0, width - 1)
@@ -32,26 +53,46 @@ class GrayscaleFrame(
 }
 
 /**
- * Thread-safe triple-buffered RGBA_8888 to grayscale downsampler.
- * Uses a 3-slot ring buffer so the latest produced frame can safely be read
- * by the single conflated vision consumer without sharing live write memory
- * and without allocating a fresh ByteArray on every frame.
+ * Thread-safe RGBA_8888 to grayscale downsampler backed by a leased buffer pool.
+ *
+ * Guarantees:
+ * - A buffer leased to an active [GrayscaleFrame] is NEVER overwritten while the consumer reads it.
+ * - Under normal throughput, buffers are recycled cleanly with zero per-frame allocations.
+ * - If a slow consumer holds every pooled slot simultaneously, a fresh standalone snapshot
+ *   [ByteArray] is allocated instead of aliasing/corrupting in-flight consumer memory.
+ * - [reset] retires the current pool generation safely without touching buffers still held by
+ *   an active consumer (ideal for orientation or resolution changes).
  */
 class RgbaToGrayscaleConverter(
     private val targetWidth: Int = GrayscaleFrame.DEFAULT_TARGET_WIDTH,
+    private val maxPoolSize: Int = DEFAULT_POOL_SIZE,
 ) {
-    private val ringBuffers = arrayOf(ByteArray(0), ByteArray(0), ByteArray(0))
-    private var ringIndex = 0
+    private class PoolSlot(
+        val array: ByteArray,
+        val generation: Long,
+        var leased: Boolean,
+    )
+
+    private val pool = ArrayList<PoolSlot>(maxPoolSize)
+    private var poolGeneration = 0L
     private var sequenceCounter = 0L
+    private var overflowSnapshots = 0L
 
     @Synchronized
     fun reset() {
-        for (i in ringBuffers.indices) {
-            ringBuffers[i] = ByteArray(0)
-        }
-        ringIndex = 0
+        poolGeneration++
+        pool.clear()
         sequenceCounter = 0L
     }
+
+    @Synchronized
+    fun activeLeasedCount(): Int = pool.count { it.leased }
+
+    @Synchronized
+    fun pooledSlotCount(): Int = pool.size
+
+    @Synchronized
+    fun overflowSnapshotCount(): Long = overflowSnapshots
 
     @Synchronized
     fun convert(
@@ -76,13 +117,8 @@ class RgbaToGrayscaleConverter(
         val outHeight = (outWidth * aspect).toInt().coerceAtLeast(GrayscaleFrame.MIN_HEIGHT)
         val neededSize = outWidth * outHeight
 
-        val slot = ringIndex
-        ringIndex = (ringIndex + 1) % ringBuffers.size
-        var outArray = ringBuffers[slot]
-        if (outArray.size != neededSize) {
-            outArray = ByteArray(neededSize)
-            ringBuffers[slot] = outArray
-        }
+        val leasedSlot = acquireSlotLocked(neededSize)
+        val outArray = leasedSlot?.array ?: ByteArray(neededSize).also { overflowSnapshots++ }
 
         val limit = buffer.limit()
         val startPos = buffer.position()
@@ -93,7 +129,10 @@ class RgbaToGrayscaleConverter(
             for (ox in 0 until outWidth) {
                 val sx = (ox * srcWidth) / outWidth
                 val idx = rowOffset + sx * pixelStride
-                if (idx + 2 >= limit) return null
+                if (idx + 2 >= limit) {
+                    if (leasedSlot != null) releaseSlotLocked(leasedSlot)
+                    return null
+                }
                 val r = buffer.get(idx).toInt() and 0xFF
                 val g = buffer.get(idx + 1).toInt() and 0xFF
                 val b = buffer.get(idx + 2).toInt() and 0xFF
@@ -101,12 +140,60 @@ class RgbaToGrayscaleConverter(
             }
         }
         sequenceCounter++
+        val seq = sequenceCounter
+        val releaseCallback: (() -> Unit)? = if (leasedSlot != null) {
+            { releaseSlot(leasedSlot) }
+        } else {
+            null
+        }
         return GrayscaleFrame(
             width = outWidth,
             height = outHeight,
             timestampMs = timestampMs,
             luma = outArray,
-            frameSequence = sequenceCounter,
+            frameSequence = seq,
+            onRelease = releaseCallback,
         )
+    }
+
+    private fun acquireSlotLocked(neededSize: Int): PoolSlot? {
+        // Drop idle slots whose size no longer matches the active resolution.
+        pool.removeAll { !it.leased && it.array.size != neededSize }
+
+        val reusable = pool.firstOrNull { !it.leased && it.array.size == neededSize }
+        if (reusable != null) {
+            reusable.leased = true
+            return reusable
+        }
+
+        if (pool.size < maxPoolSize.coerceAtLeast(1)) {
+            val created = PoolSlot(
+                array = ByteArray(neededSize),
+                generation = poolGeneration,
+                leased = true,
+            )
+            pool.add(created)
+            return created
+        }
+
+        // All pooled slots are currently held by the consumer — do NOT overwrite them.
+        return null
+    }
+
+    @Synchronized
+    private fun releaseSlot(slot: PoolSlot) {
+        releaseSlotLocked(slot)
+    }
+
+    private fun releaseSlotLocked(slot: PoolSlot) {
+        slot.leased = false
+        // Slots belonging to an earlier generation (after reset / orientation change) are not re-added.
+        if (slot.generation != poolGeneration) {
+            pool.remove(slot)
+        }
+    }
+
+    companion object {
+        const val DEFAULT_POOL_SIZE = 3
     }
 }

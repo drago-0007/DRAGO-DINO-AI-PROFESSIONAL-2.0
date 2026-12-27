@@ -372,7 +372,6 @@ class FloatingShortcutController(
 
             ShortcutControl.STOP -> when (resolveStopAction(snap)) {
                 ShortcutStopAction.STOP_SESSION -> {
-                    DinoCaptureService.sendAction(context, DinoCaptureService.ACTION_STOP)
                     coordinator.emergencyStop("Stopped from floating shortcut")
                     showToast(R.string.shortcut_toast_stopped)
                 }

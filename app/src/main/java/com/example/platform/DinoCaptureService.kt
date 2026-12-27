@@ -42,10 +42,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Hardened Android 14–16 MediaProjection foreground service:
  * - startForegroundSafe() returns Boolean; capture NEVER starts if foreground promotion fails.
- * - Guards against duplicate ACTION_START initialization.
+ * - Guards against duplicate ACTION_START initialization under resourceLock.
+ * - Supports ACTION_RELEASE_ONLY so coordinator-initiated Normal/Emergency Stop never double-stops.
  * - Skips RGBA conversion completely when session is paused/idle/stopped.
- * - Adapts VirtualDisplay dimensions cleanly on orientation changes.
- * - Syncs persistent notification with real coordinator EngineState.
+ * - Adapts VirtualDisplay dimensions cleanly on orientation changes under resourceLock.
  * - Releases all resources on every exit path.
  */
 class DinoCaptureService : Service() {
@@ -87,7 +87,8 @@ class DinoCaptureService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
-                if (mediaProjection != null || !startingInProgress.compareAndSet(false, true)) {
+                val alreadyActive = synchronized(resourceLock) { mediaProjection != null }
+                if (alreadyActive || !startingInProgress.compareAndSet(false, true)) {
                     return START_NOT_STICKY
                 }
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Int.MIN_VALUE)
@@ -103,7 +104,6 @@ class DinoCaptureService : Service() {
                     stopSelfCleanly()
                     return START_NOT_STICKY
                 }
-                // Issue 1 fix: only start capture AFTER foreground promotion explicitly succeeds.
                 if (!startForegroundSafe(EngineState.CALIBRATING)) {
                     startingInProgress.set(false)
                     appCoordinator()?.onCaptureError(
@@ -122,7 +122,16 @@ class DinoCaptureService : Service() {
             ACTION_RESUME -> {
                 appCoordinator()?.resumeSession()
             }
-            ACTION_STOP -> {
+            ACTION_RELEASE_ONLY -> {
+                releaseCaptureResources()
+                stopSelfCleanly()
+            }
+            ACTION_STOP_NORMAL -> {
+                releaseCaptureResources()
+                appCoordinator()?.stopSession(reasonMessage = "Stopped from notification")
+                stopSelfCleanly()
+            }
+            ACTION_STOP, ACTION_EMERGENCY_STOP -> {
                 releaseCaptureResources()
                 appCoordinator()?.emergencyStop("Stopped via Emergency Stop")
                 stopSelfCleanly()
@@ -136,7 +145,8 @@ class DinoCaptureService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (mediaProjection != null) {
+        val hasProjection = synchronized(resourceLock) { mediaProjection != null }
+        if (hasProjection) {
             val (w, h, dpi) = computeCaptureDimensions()
             if (w != lastWidth || h != lastHeight) {
                 recreateSurface(w, h, dpi)
@@ -157,7 +167,7 @@ class DinoCaptureService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
         releaseCaptureResources()
-        appCoordinator()?.emergencyStop("App closed — capture stopped safely")
+        appCoordinator()?.stopSession(reasonMessage = "App closed — capture stopped safely")
         stopSelfCleanly()
     }
 
@@ -195,20 +205,14 @@ class DinoCaptureService : Service() {
 
             val thread = HandlerThread("DragoCaptureThread").apply { start() }
             val handler = Handler(thread.looper)
-            captureThread = thread
-            captureHandler = handler
 
             projection.registerCallback(projectionCallback, handler)
-            mediaProjection = projection
 
             val (capW, capH, densityDpi) = computeCaptureDimensions()
-            lastWidth = capW
-            lastHeight = capH
             val reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
-            imageReader = reader
             reader.setOnImageAvailableListener(::handleIncomingImage, handler)
 
-            virtualDisplay = projection.createVirtualDisplay(
+            val vd = projection.createVirtualDisplay(
                 "DragoDinoLocalCapture",
                 capW,
                 capH,
@@ -218,6 +222,16 @@ class DinoCaptureService : Service() {
                 null,
                 handler,
             )
+
+            synchronized(resourceLock) {
+                captureThread = thread
+                captureHandler = handler
+                mediaProjection = projection
+                imageReader = reader
+                virtualDisplay = vd
+                lastWidth = capW
+                lastHeight = capH
+            }
 
             appCoordinator()?.onProjectionStarted()
         }.onFailure {
@@ -231,18 +245,29 @@ class DinoCaptureService : Service() {
     }
 
     private fun recreateSurface(capW: Int, capH: Int, densityDpi: Int) {
-        val handler = captureHandler ?: return
+        val handler = synchronized(resourceLock) { captureHandler } ?: return
         handler.post {
-            val vd = virtualDisplay ?: return@post
+            val (vd, oldReader) = synchronized(resourceLock) {
+                val display = virtualDisplay
+                val prevReader = imageReader
+                if (display == null || mediaProjection == null) null to null else display to prevReader
+            }
+            if (vd == null) return@post
             runCatching {
-                val oldReader = imageReader
                 val newReader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
                 newReader.setOnImageAvailableListener(::handleIncomingImage, handler)
                 vd.resize(capW, capH, densityDpi)
                 vd.surface = newReader.surface
-                imageReader = newReader
-                lastWidth = capW
-                lastHeight = capH
+                synchronized(resourceLock) {
+                    if (virtualDisplay === vd) {
+                        imageReader = newReader
+                        lastWidth = capW
+                        lastHeight = capH
+                    } else {
+                        newReader.close()
+                        return@post
+                    }
+                }
                 oldReader?.setOnImageAvailableListener(null, null)
                 oldReader?.close()
                 converter.reset()
@@ -254,7 +279,6 @@ class DinoCaptureService : Service() {
         val image = runCatching { reader.acquireLatestImage() }.getOrNull() ?: return
         try {
             val coordinator = appCoordinator() ?: return
-            // Issue 2 fix: immediately drop frame before RGBA conversion when paused/inactive.
             if (!coordinator.shouldAcceptFrames()) return
 
             val now = System.currentTimeMillis()
@@ -273,7 +297,9 @@ class DinoCaptureService : Service() {
                     timestampMs = now,
                 )
                 if (frame != null) {
-                    coordinator.submitFrame(frame)
+                    if (!coordinator.submitFrame(frame)) {
+                        frame.release()
+                    }
                 }
             } finally {
                 isConverting.set(false)
@@ -356,6 +382,7 @@ class DinoCaptureService : Service() {
     }
 
     private fun stopSelfCleanly() {
+        isRunning = false
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         stopSelf()
     }
@@ -385,7 +412,7 @@ class DinoCaptureService : Service() {
         val stopIntent = PendingIntent.getService(
             this,
             REQ_STOP,
-            Intent(this, DinoCaptureService::class.java).setAction(ACTION_STOP),
+            Intent(this, DinoCaptureService::class.java).setAction(ACTION_EMERGENCY_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
@@ -445,6 +472,9 @@ class DinoCaptureService : Service() {
         const val ACTION_PAUSE = "com.drago.dinoai.action.PAUSE_CAPTURE"
         const val ACTION_RESUME = "com.drago.dinoai.action.RESUME_CAPTURE"
         const val ACTION_STOP = "com.drago.dinoai.action.STOP_CAPTURE"
+        const val ACTION_STOP_NORMAL = "com.drago.dinoai.action.STOP_CAPTURE_NORMAL"
+        const val ACTION_EMERGENCY_STOP = "com.drago.dinoai.action.EMERGENCY_STOP_CAPTURE"
+        const val ACTION_RELEASE_ONLY = "com.drago.dinoai.action.RELEASE_CAPTURE_ONLY"
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_DATA = "extra_result_data"
 

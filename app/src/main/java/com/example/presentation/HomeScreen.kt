@@ -78,6 +78,7 @@ fun HomeScreen(
     onStop: () -> Unit,
     onEmergencyStop: () -> Unit,
     onOpenChrome: () -> Unit,
+    onCopyDinoUrl: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onCopyDiagnostics: () -> Unit,
@@ -193,17 +194,41 @@ fun HomeScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    if (snapshot.lastStopWasEmergency) {
+                        Text(
+                            text = stringResource(R.string.home_emergency_stopped_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = sem.warning,
+                            modifier = Modifier.testTag("home_emergency_stopped_note"),
+                        )
+                    }
                     if (permissions.chromeInstalled) {
-                        OutlinedButton(
-                            onClick = onOpenChrome,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("home_open_chrome_button"),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
                         ) {
-                            Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(stringResource(R.string.home_open_chrome_button))
+                            OutlinedButton(
+                                onClick = onOpenChrome,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("home_open_chrome_button"),
+                            ) {
+                                Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.home_open_chrome_button))
+                            }
+                            OutlinedButton(
+                                onClick = onCopyDinoUrl,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("home_copy_dino_url_button"),
+                            ) {
+                                Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.home_copy_dino_url_button))
+                            }
                         }
                     }
                 } else {
@@ -333,11 +358,17 @@ fun HomeScreen(
             LabCard {
                 SectionHeader("Smart Setup Checker")
                 SetupRow("Google Chrome (chrome://dino)", permissions.chromeInstalled, null, {})
+                val a11ySubtitle = if (permissions.accessibilityEnabled && !permissions.accessibilityConnected) {
+                    stringResource(R.string.home_accessibility_setting_only_hint)
+                } else {
+                    null
+                }
                 SetupRow(
-                    "Accessibility gestures",
-                    permissions.accessibilityConnected,
-                    if (!permissions.accessibilityConnected) stringResource(R.string.home_enable_accessibility) else null,
-                    onOpenAccessibilitySettings,
+                    label = "Accessibility gestures",
+                    ok = permissions.accessibilityConnected,
+                    actionLabel = if (!permissions.accessibilityConnected) stringResource(R.string.home_enable_accessibility) else null,
+                    onAction = onOpenAccessibilitySettings,
+                    subtitle = a11ySubtitle,
                 )
                 val shortcutsActive = permissions.accessibilityConnected &&
                     floatingShortcutsEnabled &&

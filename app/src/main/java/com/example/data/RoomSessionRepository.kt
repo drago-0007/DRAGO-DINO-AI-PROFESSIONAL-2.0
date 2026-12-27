@@ -39,7 +39,6 @@ class RoomSessionRepository(
                 errorCode = record.errorCode?.take(24),
             ),
         )
-        Unit
     }
 
     override suspend fun clearAllSessions(): Result<Unit> = runCatching {

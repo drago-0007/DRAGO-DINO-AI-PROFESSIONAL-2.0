@@ -1,6 +1,8 @@
 package com.example.platform
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -31,23 +33,34 @@ class ChromePermissionProvider(
         val chromePkg = findInstalledChromePackage()
         val serviceBound = DinoAccessibilityService.isConnected.value
         val accessibilitySettingOn = isAccessibilityServiceEnabled()
-        val accessibilityOn = accessibilitySettingOn || serviceBound
         val notifGranted = isNotificationPermissionGranted()
         val supportedLayout = isSupportedScreenLayout()
         return PermissionSnapshot(
             chromeInstalled = chromePkg != null,
             chromePackageName = chromePkg,
-            accessibilityEnabled = accessibilityOn,
+            accessibilityEnabled = accessibilitySettingOn,
             accessibilityConnected = serviceBound,
             overlayPermissionGranted = canDrawOverlays(),
             notificationGranted = notifGranted,
             projectionActive = projectionActive,
             chromeInForeground = DinoAccessibilityService.isChromeForeground.value,
-            serviceAvailable = true,
-            androidApiSupported = true,
+            serviceAvailable = isAccessibilityServiceDeclared(),
+            androidApiSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N,
             supportedScreenLayout = supportedLayout,
         )
     }
+
+    private fun isAccessibilityServiceDeclared(): Boolean = runCatching {
+        val component = ComponentName(context, DinoAccessibilityService::class.java)
+        val pm = context.packageManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getServiceInfo(component, PackageManager.ComponentInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getServiceInfo(component, 0)
+        }
+        true
+    }.getOrDefault(false)
 
     fun canDrawOverlays(): Boolean = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
 
@@ -178,6 +191,13 @@ class ChromePermissionProvider(
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             },
         )
+        true
+    }.getOrDefault(false)
+
+    fun copyChromeDinoUrl(): Boolean = runCatching {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: return false
+        cm.setPrimaryClip(ClipData.newPlainText("Chrome Dino URL", CHROME_DINO_URL))
         true
     }.getOrDefault(false)
 

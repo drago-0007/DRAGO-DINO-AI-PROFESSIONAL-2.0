@@ -214,4 +214,67 @@ class FloatingShortcutControllerTest {
             FloatingShortcutController.chromeLaunchToastRes(ChromeLaunchResult.LAUNCH_FAILED),
         )
     }
+
+    @Test
+    fun `attached overlay exposes 48dp touch targets and responds to real performClick and drag MotionEvents`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val coordinator = DinoSessionCoordinator(
+            sessionRepository = FakeSessionRepo(),
+            settingsRepository = FakeSettingsRepo(),
+            permissionProvider = ChromePermissionProvider(context),
+            feedbackManager = FeedbackManager(context),
+        )
+        var attached = false
+        val controller = FloatingShortcutController(
+            context = context,
+            coordinator = coordinator,
+            permissionProvider = ChromePermissionProvider(context),
+            isServiceBound = { true },
+            clockMs = { 5_000L },
+            onAttachStateChanged = { isNowAttached, _ -> attached = isNowAttached },
+        )
+
+        controller.attach()
+        assertTrue(attached)
+        assertTrue(controller.isAttached)
+
+        // Reflectively inspect the attached root bar to exercise real View clicks & MotionEvents
+        val rootField = FloatingShortcutController::class.java.getDeclaredField("rootView")
+        rootField.isAccessible = true
+        val bar = rootField.get(controller) as android.widget.LinearLayout
+        val minTouchPx = (48 * context.resources.displayMetrics.density).toInt()
+
+        val buttons = (0 until bar.childCount)
+            .map { bar.getChildAt(it) }
+            .filterIsInstance<android.widget.ImageButton>()
+        assertEquals(4, buttons.size)
+        buttons.forEach { btn ->
+            assertTrue("Expected >= 48dp width", btn.layoutParams.width >= minTouchPx)
+            assertTrue("Expected >= 48dp height", btn.layoutParams.height >= minTouchPx)
+        }
+
+        // Start session and click real Pause/Resume button (index 0) and Stop button (index 1)
+        coordinator.onProjectionStarted()
+        awaitCondition { coordinator.shouldAcceptFrames() }
+        assertTrue(buttons[0].performClick())
+        awaitCondition { coordinator.snapshot.value.engineState == EngineState.PAUSED }
+        assertEquals(EngineState.PAUSED, coordinator.snapshot.value.engineState)
+
+        // Send a real drag sequence on the drag handle (ImageView at child index 1)
+        val dragHandle = bar.getChildAt(1)
+        val down = android.view.MotionEvent.obtain(0L, 10L, android.view.MotionEvent.ACTION_DOWN, 10f, 10f, 0)
+        val move = android.view.MotionEvent.obtain(0L, 20L, android.view.MotionEvent.ACTION_MOVE, 120f, 80f, 0)
+        val up = android.view.MotionEvent.obtain(0L, 30L, android.view.MotionEvent.ACTION_UP, 120f, 80f, 0)
+        assertTrue(dragHandle.dispatchTouchEvent(down))
+        assertTrue(dragHandle.dispatchTouchEvent(move))
+        assertTrue(dragHandle.dispatchTouchEvent(up))
+        down.recycle()
+        move.recycle()
+        up.recycle()
+
+        // Detach cleanly
+        controller.detach()
+        assertFalse(controller.isAttached)
+        assertFalse(attached)
+    }
 }

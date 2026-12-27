@@ -7,6 +7,7 @@ import com.example.data.SessionDatabase
 import com.example.domain.SessionRepository
 import com.example.domain.SettingsRepository
 import com.example.platform.ChromePermissionProvider
+import com.example.platform.DinoCaptureService
 import com.example.platform.DinoSessionCoordinator
 import com.example.platform.FeedbackManager
 
@@ -37,6 +38,10 @@ class DragoDinoApplication : Application() {
             settingsRepository = settingsRepository,
             permissionProvider = permissionProvider,
             feedbackManager = feedbackManager,
-        )
+        ).also { coord ->
+            coord.onReleaseCaptureRequested = {
+                DinoCaptureService.sendAction(this, DinoCaptureService.ACTION_RELEASE_ONLY)
+            }
+        }
     }
 }

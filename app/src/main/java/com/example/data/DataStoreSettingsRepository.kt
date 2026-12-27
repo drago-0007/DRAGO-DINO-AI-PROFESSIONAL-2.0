@@ -15,7 +15,6 @@ import com.example.domain.SessionSettings
 import com.example.domain.SettingsRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.io.IOException
 
@@ -38,17 +37,25 @@ class DataStoreSettingsRepository(
     override suspend fun updateSettings(
         transform: (SessionSettings) -> SessionSettings,
     ): Result<SessionSettings> = runCatching {
-        val current = settings.first()
-        val (validated, _) = transform(current).validated()
-        dataStore.edit { prefs -> write(prefs, validated) }
-        validated
+        var result = SessionSettings()
+        dataStore.edit { prefs ->
+            val current = readAndValidate(prefs)
+            val (validated, _) = transform(current).validated()
+            write(prefs, validated)
+            result = validated
+        }
+        result
     }
 
     override suspend fun resetSettingsPreservingOnboarding(): Result<SessionSettings> = runCatching {
-        val current = settings.first()
-        val reset = SessionSettings(onboardingCompleted = current.onboardingCompleted)
-        dataStore.edit { prefs -> write(prefs, reset) }
-        reset
+        var result = SessionSettings()
+        dataStore.edit { prefs ->
+            val current = readAndValidate(prefs)
+            val reset = SessionSettings(onboardingCompleted = current.onboardingCompleted)
+            write(prefs, reset)
+            result = reset
+        }
+        result
     }
 
     private fun readAndValidate(prefs: Preferences): SessionSettings {

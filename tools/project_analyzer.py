@@ -17,7 +17,10 @@ from pathlib import Path
 
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
 EXCLUDED_DIRS = {".git", ".gradle", ".kotlin", "build", ".aistudio", ".build-outputs", "__pycache__"}
-FORBIDDEN_PERMISSIONS = {"android.permission.INTERNET"}
+FORBIDDEN_PERMISSIONS = {
+    "android.permission.INTERNET",
+    "android.permission.SYSTEM_ALERT_WINDOW",
+}
 LEGACY_BRANDING_TOKENS = ("ic_dino_ai_logo", "img_lab_banner")
 EXPECTED_LAYER_RULES = {
     "domain": {"domain", "vision"},  # Contracts.kt references GrayscaleFrame
@@ -282,7 +285,7 @@ def analyze_project(root: Path) -> tuple[str, int]:
     legacy_hits: list[str] = []
     for f in files:
         rel = f.relative_to(root).as_posix()
-        if rel.startswith(("tools/", "BUILD_REPORT", "CHANGELOG", "PROJECT_ANALYSIS", "BUG_REPORT", "TEST_REPORT")):
+        if rel.startswith(("tools/", "docs/archive/", "BUILD_REPORT", "CHANGELOG", "PROJECT_ANALYSIS", "BUG_REPORT", "TEST_REPORT")):
             continue
         if any(tok in rel for tok in LEGACY_BRANDING_TOKENS):
             legacy_hits.append(f"Legacy asset path: {rel}")

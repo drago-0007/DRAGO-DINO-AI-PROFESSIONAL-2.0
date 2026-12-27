@@ -68,6 +68,7 @@ import com.example.presentation.HomeScreen
 import com.example.presentation.MainViewModel
 import com.example.presentation.OnboardingScreen
 import com.example.presentation.SettingsScreen
+import com.example.presentation.UiMessage
 import com.example.ui.theme.DragoDinoTheme
 import kotlinx.coroutines.launch
 
@@ -134,8 +135,26 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
     val chromeDinoIntentSentMessage = stringResource(R.string.home_chrome_dino_intent_sent)
     val chromeHomeFallbackMessage = stringResource(R.string.home_chrome_home_fallback)
     val chromeMissingMessage = stringResource(R.string.error_chrome_unavailable_msg)
+    val dinoUrlCopiedMessage = stringResource(R.string.home_dino_url_copied)
+    val dinoUrlCopyFailedMessage = stringResource(R.string.home_dino_url_copy_failed)
     val historyClearedMessage = stringResource(R.string.history_cleared_snackbar)
+    val historyClearFailedTemplate = stringResource(R.string.history_clear_failed_snackbar)
     val settingsResetMessage = stringResource(R.string.settings_reset_done)
+    val settingsSaveFailedTemplate = stringResource(R.string.settings_save_failed_snackbar)
+
+    LaunchedEffect(viewModel) {
+        viewModel.uiMessages.collect { msg ->
+            val text = when (msg) {
+                UiMessage.HistoryCleared -> historyClearedMessage
+                is UiMessage.HistoryClearFailed ->
+                    String.format(historyClearFailedTemplate, msg.detail ?: "Unknown error")
+                UiMessage.SettingsReset -> settingsResetMessage
+                is UiMessage.SettingsSaveFailed ->
+                    String.format(settingsSaveFailedTemplate, msg.detail ?: "Unknown error")
+            }
+            snackbarHostState.showSnackbar(text)
+        }
+    }
 
     val projectionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
@@ -165,6 +184,7 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
             androidApiLevel = Build.VERSION.SDK_INT,
             engineState = snapshot.engineState,
             controlMode = snapshot.controlMode,
+            snapshot = snapshot,
         )
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         cm?.setPrimaryClip(ClipData.newPlainText("DRAGO DINO AI Diagnostics", report))
@@ -218,13 +238,11 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
     }
 
     fun stopSessionNormal() {
-        DinoCaptureService.sendAction(context, DinoCaptureService.ACTION_STOP)
         viewModel.coordinator.stopSession(reasonMessage = "Session stopped by user")
         viewModel.refreshPermissions()
     }
 
     fun emergencyStop() {
-        DinoCaptureService.sendAction(context, DinoCaptureService.ACTION_STOP)
         viewModel.coordinator.emergencyStop("Stopped via Emergency Stop")
         viewModel.refreshPermissions()
     }
@@ -271,6 +289,14 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
                                 snackbarHostState.showSnackbar(message)
                             }
                         },
+                        onCopyDinoUrl = {
+                            val copied = viewModel.permissionProvider.copyChromeDinoUrl()
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    if (copied) dinoUrlCopiedMessage else dinoUrlCopyFailedMessage,
+                                )
+                            }
+                        },
                         onOpenAccessibilitySettings = { viewModel.permissionProvider.openAccessibilitySettings() },
                         onRequestNotificationPermission = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -287,12 +313,7 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
                     HistoryScreen(
                         state = historyState,
                         onRetry = { viewModel.observeHistory() },
-                        onClearHistory = {
-                            viewModel.clearHistory()
-                            scope.launch {
-                                snackbarHostState.showSnackbar(historyClearedMessage)
-                            }
-                        },
+                        onClearHistory = { viewModel.clearHistory() },
                     )
                 }
                 composable(ROUTE_SETTINGS) {
@@ -309,18 +330,8 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
                         onShowDiagnosticsChange = viewModel::updateShowDiagnostics,
                         onFloatingShortcutsChange = viewModel::updateFloatingShortcutsEnabled,
                         onOpenAccessibilitySettings = { viewModel.permissionProvider.openAccessibilitySettings() },
-                        onClearHistory = {
-                            viewModel.clearHistory()
-                            scope.launch {
-                                snackbarHostState.showSnackbar(historyClearedMessage)
-                            }
-                        },
-                        onResetSettingsOnly = {
-                            viewModel.resetSettingsOnly()
-                            scope.launch {
-                                snackbarHostState.showSnackbar(settingsResetMessage)
-                            }
-                        },
+                        onClearHistory = { viewModel.clearHistory() },
+                        onResetSettingsOnly = { viewModel.resetSettingsOnly() },
                         onReplayOnboarding = viewModel::replayOnboarding,
                     )
                 }

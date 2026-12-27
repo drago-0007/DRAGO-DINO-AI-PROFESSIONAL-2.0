@@ -9,6 +9,7 @@ import android.os.Build
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.inputmethod.InputMethodManager
 import com.example.DragoDinoApplication
 import com.example.domain.GameController
 import kotlinx.coroutines.CoroutineScope
@@ -44,6 +45,7 @@ class DinoAccessibilityService : AccessibilityService(), GameController {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instanceRef = WeakReference(this)
+        _isInterrupted.value = false
         _lastDisconnectReason.value = null
         _isConnected.value = true
         attachOverlayObserver()
@@ -52,10 +54,23 @@ class DinoAccessibilityService : AccessibilityService(), GameController {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
-        // Ignore transient system UI overlays (volume/status bar pull) and IME keyboards
-        if (pkg in IGNORED_TRANSIENT_PACKAGES) return
+        // Android may resume delivering events after onInterrupt() without re-calling onServiceConnected().
+        if (_isInterrupted.value) {
+            _isInterrupted.value = false
+            _lastDisconnectReason.value = null
+        }
+        // Ignore transient system UI overlays (volume/status bar pull) and active/OEM IME keyboards
+        if (isTransientOverlayOrIme(pkg)) return
         _activePackageName.value = pkg
         _isChromeForeground.value = pkg in CHROME_PACKAGES
+    }
+
+    private fun isTransientOverlayOrIme(pkg: String): Boolean {
+        if (pkg in IGNORED_TRANSIENT_PACKAGES) return true
+        return runCatching {
+            val imm = getSystemService(InputMethodManager::class.java) ?: return false
+            imm.enabledInputMethodList.any { it.packageName == pkg }
+        }.getOrDefault(false)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -65,6 +80,7 @@ class DinoAccessibilityService : AccessibilityService(), GameController {
 
     override fun onInterrupt() {
         cancelPendingGestures()
+        _isInterrupted.value = true
         _lastDisconnectReason.value = "System interrupted AccessibilityService"
     }
 
@@ -124,6 +140,7 @@ class DinoAccessibilityService : AccessibilityService(), GameController {
         floatingController?.detach()
         floatingController = null
         _isConnected.value = false
+        _isInterrupted.value = false
         _isChromeForeground.value = false
         _activePackageName.value = null
         _overlayAttached.value = false
@@ -136,7 +153,8 @@ class DinoAccessibilityService : AccessibilityService(), GameController {
         }
     }
 
-    override fun isReadyForGestures(): Boolean = _isConnected.value && _isChromeForeground.value
+    override fun isReadyForGestures(): Boolean =
+        _isConnected.value && !_isInterrupted.value && _isChromeForeground.value
 
     override fun performJump(
         normalizedX: Float,
@@ -201,7 +219,7 @@ class DinoAccessibilityService : AccessibilityService(), GameController {
     }
 
     private fun canDispatchNow(): Boolean {
-        if (!_isConnected.value || !_isChromeForeground.value) return false
+        if (!_isConnected.value || _isInterrupted.value || !_isChromeForeground.value) return false
         return gestureInFlight.compareAndSet(false, true)
     }
 
@@ -269,6 +287,11 @@ class DinoAccessibilityService : AccessibilityService(), GameController {
         private val IGNORED_TRANSIENT_PACKAGES: Set<String> = setOf(
             "com.android.systemui",
             "com.google.android.inputmethod.latin",
+            "com.touchtype.swiftkey",
+            "com.samsung.android.honeyboard",
+            "com.transsion.keyboard",
+            "com.emoji.keyboard.touchpal",
+            "com.kikao.emoji.keyboard",
         )
 
         @Volatile
@@ -276,6 +299,9 @@ class DinoAccessibilityService : AccessibilityService(), GameController {
 
         private val _isConnected = MutableStateFlow(false)
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
+
+        private val _isInterrupted = MutableStateFlow(false)
+        val isInterrupted: StateFlow<Boolean> = _isInterrupted.asStateFlow()
 
         private val _isChromeForeground = MutableStateFlow(false)
         val isChromeForeground: StateFlow<Boolean> = _isChromeForeground.asStateFlow()
