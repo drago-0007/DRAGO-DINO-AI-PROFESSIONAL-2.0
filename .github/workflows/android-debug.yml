@@ -110,7 +110,7 @@ jobs:
           java-version: ${{ env.JAVA_VERSION }}
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
       - name: Set up Gradle (branch-safe cache)
         uses: gradle/actions/setup-gradle@v4
