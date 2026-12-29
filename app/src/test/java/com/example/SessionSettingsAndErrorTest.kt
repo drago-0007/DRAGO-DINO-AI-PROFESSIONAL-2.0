@@ -4,6 +4,7 @@ import com.example.domain.AppError
 import com.example.domain.ControlMode
 import com.example.domain.EngineState
 import com.example.domain.ErrorCode
+import com.example.domain.PermissionSnapshot
 import com.example.domain.SessionSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -47,5 +48,19 @@ class SessionSettingsAndErrorTest {
         assertTrue(report.contains("DD-E008"))
         assertFalse(report.contains("/data/user/0"))
         assertTrue(report.contains("[path]"))
+    }
+
+    @Test
+    fun `canRunAssistedGestures requires both setting enabled and live binding`() {
+        val enabledOnly = PermissionSnapshot(
+            chromeInstalled = true,
+            accessibilityEnabled = true,
+            accessibilityConnected = false,
+            serviceAvailable = true,
+        )
+        assertFalse(enabledOnly.canRunAssistedGestures)
+
+        val fullyReady = enabledOnly.copy(accessibilityConnected = true)
+        assertTrue(fullyReady.canRunAssistedGestures)
     }
 }

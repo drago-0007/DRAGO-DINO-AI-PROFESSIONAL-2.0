@@ -19,6 +19,7 @@ import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Toast
+import androidx.core.graphics.toColorInt
 import com.example.MainActivity
 import com.example.R
 import com.example.domain.ControlSnapshot
@@ -138,9 +139,9 @@ class FloatingShortcutController(
         dotBg?.setColor(statusColorArgb(snapshot.engineState))
 
         val borderColor = if (chromeForeground) {
-            Color.parseColor(COLOR_BORDER_CHROME_ACTIVE)
+            COLOR_BORDER_CHROME_ACTIVE.toColorInt()
         } else {
-            Color.parseColor(COLOR_BORDER_IDLE)
+            COLOR_BORDER_IDLE.toColorInt()
         }
         barBackground?.setStroke(dpToPx(1), borderColor)
 
@@ -185,8 +186,8 @@ class FloatingShortcutController(
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dpToPx(24).toFloat()
-            setColor(Color.parseColor(COLOR_BAR_BG))
-            setStroke(dpToPx(1), Color.parseColor(COLOR_BORDER_IDLE))
+            setColor(COLOR_BAR_BG.toColorInt())
+            setStroke(dpToPx(1), COLOR_BORDER_IDLE.toColorInt())
         }
         barBackground = bg
 
@@ -494,19 +495,19 @@ class FloatingShortcutController(
             }
 
         fun statusColorArgb(state: EngineState): Int = when (state) {
-            EngineState.RUNNING -> Color.parseColor("#FF34D399")
+            EngineState.RUNNING -> "#FF34D399".toColorInt()
             EngineState.PAUSED,
             EngineState.WAITING_FOR_CHROME,
             EngineState.GAME_OVER,
-            -> Color.parseColor("#FFFBBF24")
+            -> "#FFFBBF24".toColorInt()
             EngineState.CALIBRATING,
             EngineState.CHECKING_PERMISSIONS,
-            -> Color.parseColor("#FF38BDF8")
-            EngineState.ERROR -> Color.parseColor("#FFF87171")
-            EngineState.READY -> Color.parseColor("#FF34D399")
+            -> "#FF38BDF8".toColorInt()
+            EngineState.ERROR -> "#FFF87171".toColorInt()
+            EngineState.READY -> "#FF34D399".toColorInt()
             EngineState.STOPPING,
             EngineState.IDLE,
-            -> Color.parseColor("#FF94A3B8")
+            -> "#FF94A3B8".toColorInt()
         }
 
         fun chromeLaunchToastRes(result: ChromeLaunchResult): Int = when (result) {

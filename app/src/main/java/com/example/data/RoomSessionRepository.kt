@@ -4,6 +4,7 @@ import com.example.domain.ControlMode
 import com.example.domain.SessionOutcome
 import com.example.domain.SessionRecord
 import com.example.domain.SessionRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -18,7 +19,7 @@ class RoomSessionRepository(
             .catch { throwable -> emit(Result.failure(throwable)) }
     }
 
-    override suspend fun recordSession(record: SessionRecord): Result<Unit> = runCatching {
+    override suspend fun recordSession(record: SessionRecord): Result<Unit> = try {
         val safeDuration = record.durationMs.coerceAtLeast(0L)
         val safeConfidence = if (record.averageConfidence.isNaN() || record.averageConfidence.isInfinite()) {
             0f
@@ -39,10 +40,20 @@ class RoomSessionRepository(
                 errorCode = record.errorCode?.take(24),
             ),
         )
+        Result.success(Unit)
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Result.failure(t)
     }
 
-    override suspend fun clearAllSessions(): Result<Unit> = runCatching {
+    override suspend fun clearAllSessions(): Result<Unit> = try {
         dao.deleteAll()
+        Result.success(Unit)
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Result.failure(t)
     }
 
     private fun toDomainSafely(entity: SessionEntity): SessionRecord? {

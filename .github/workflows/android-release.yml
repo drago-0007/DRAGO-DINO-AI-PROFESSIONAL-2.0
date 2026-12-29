@@ -206,6 +206,21 @@ jobs:
             echo "::error::Permission policy violation: android.permission.SYSTEM_ALERT_WINDOW found in release APK!"
             exit 1
           fi
+          PERMS="$("$AAPT2" dump permissions "$RELEASE_APK")"
+          printf '%s\n' "$PERMS"
+          if printf '%s\n' "$PERMS" | grep -qE "android\.permission\.(INTERNET|SYSTEM_ALERT_WINDOW|READ_SMS|RECEIVE_SMS)"; then
+            echo "::error::Unexpected sensitive permission detected in merged release APK!"
+            exit 1
+          fi
+          A11Y_XML="$("$AAPT2" dump xmltree "$RELEASE_APK" --file res/xml/accessibility_service_config.xml)"
+          if printf '%s\n' "$A11Y_XML" | grep -q "isAccessibilityTool.*true"; then
+            echo "::error::Policy violation: isAccessibilityTool=true must not be set on this service!"
+            exit 1
+          fi
+          if ! printf '%s\n' "$A11Y_XML" | grep -q "canRetrieveWindowContent.*false"; then
+            echo "::error::Privacy violation: canRetrieveWindowContent must remain false!"
+            exit 1
+          fi
 
           "$APKSIGNER" verify --verbose "$RELEASE_APK" | tee ci-release/apksigner-release.txt
 

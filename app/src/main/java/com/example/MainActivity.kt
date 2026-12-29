@@ -161,7 +161,13 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
     ) { result ->
         val data = result.data
         if (result.resultCode == Activity.RESULT_OK && data != null) {
-            DinoCaptureService.startCapture(context, result.resultCode, data)
+            val started = DinoCaptureService.startCapture(context, result.resultCode, data)
+            if (!started) {
+                viewModel.coordinator.onCaptureError(
+                    ErrorCode.UNSUPPORTED_ANDROID,
+                    "Foreground capture service launch blocked by Android",
+                )
+            }
         } else {
             viewModel.coordinator.onProjectionDenied()
         }

@@ -113,8 +113,11 @@ class DinoCaptureService : Service() {
                     stopSelfCleanly()
                     return START_NOT_STICKY
                 }
-                beginCapture(resultCode, resultData)
-                startingInProgress.set(false)
+                try {
+                    beginCapture(resultCode, resultData)
+                } finally {
+                    startingInProgress.set(false)
+                }
             }
             ACTION_PAUSE -> {
                 appCoordinator()?.pauseSession("Paused from notification")
@@ -157,12 +160,16 @@ class DinoCaptureService : Service() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         // TRIM_MEMORY_UI_HIDDEN (20) fires every time the user switches to Chrome — do NOT stop capture for it.
-        if (level == TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_COMPLETE) {
+        if (isCriticalMemoryPressure(level)) {
             releaseCaptureResources()
             appCoordinator()?.onCaptureError(ErrorCode.LOW_MEMORY, "Low memory release triggered")
             stopSelfCleanly()
         }
     }
+
+    @Suppress("DEPRECATION") // Retained for API 24–33; TRIM_MEMORY_UI_HIDDEN is intentionally ignored.
+    private fun isCriticalMemoryPressure(level: Int): Boolean =
+        level == TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_COMPLETE
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
@@ -196,7 +203,7 @@ class DinoCaptureService : Service() {
     }
 
     private fun beginCapture(resultCode: Int, data: Intent) {
-        releaseCaptureResources()
+        releaseCaptureResources(resetStartingFlag = false)
         runCatching {
             val mgr = getSystemService(MediaProjectionManager::class.java)
                 ?: throw IllegalStateException("MediaProjectionManager unavailable")
@@ -235,7 +242,7 @@ class DinoCaptureService : Service() {
 
             appCoordinator()?.onProjectionStarted()
         }.onFailure {
-            releaseCaptureResources()
+            releaseCaptureResources(resetStartingFlag = false)
             appCoordinator()?.onCaptureError(
                 ErrorCode.CAPTURE_INTERRUPTED,
                 "Failed to initialize virtual display capture",
@@ -352,7 +359,7 @@ class DinoCaptureService : Service() {
         return Triple(capW, capH, dpi)
     }
 
-    private fun releaseCaptureResources() {
+    private fun releaseCaptureResources(resetStartingFlag: Boolean = true) {
         val reader: ImageReader?
         val vd: VirtualDisplay?
         val projection: MediaProjection?
@@ -368,7 +375,9 @@ class DinoCaptureService : Service() {
             captureThread = null
             captureHandler = null
             isConverting.set(false)
-            startingInProgress.set(false)
+            if (resetStartingFlag) {
+                startingInProgress.set(false)
+            }
         }
         runCatching { reader?.setOnImageAvailableListener(null, null) }
         runCatching { vd?.release() }
@@ -487,17 +496,19 @@ class DinoCaptureService : Service() {
         private const val REQ_STOP = 12
         private const val MIN_FRAME_INTERVAL_MS = 80L
 
-        fun startCapture(context: Context, resultCode: Int, data: Intent) {
+        fun startCapture(context: Context, resultCode: Int, data: Intent): Boolean {
             val intent = Intent(context, DinoCaptureService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_RESULT_CODE, resultCode)
                 putExtra(EXTRA_RESULT_DATA, data)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+            return runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            }.isSuccess
         }
 
         fun sendAction(context: Context, action: String) {

@@ -88,6 +88,7 @@ class DinoSessionCoordinatorTest {
 
     private class FakeController(var nextResult: Boolean) : GameController {
         var calls = 0
+        var cancelCalls = 0
         override fun isReadyForGestures(): Boolean = true
         override fun performJump(normalizedX: Float, normalizedY: Float, onResult: (Boolean) -> Unit) {
             calls++
@@ -102,7 +103,9 @@ class DinoSessionCoordinatorTest {
         ) = onResult(nextResult)
         override fun performRestartTap(normalizedX: Float, normalizedY: Float, onResult: (Boolean) -> Unit) =
             onResult(nextResult)
-        override fun cancelPendingGestures() = Unit
+        override fun cancelPendingGestures() {
+            cancelCalls++
+        }
     }
 
     private fun awaitCondition(timeoutMs: Long = 1_500L, check: () -> Boolean) {
@@ -499,5 +502,70 @@ class DinoSessionCoordinatorTest {
         assertTrue(
             coordinator.snapshot.value.diagnostics.recentErrorCodes.contains(ErrorCode.STORAGE_UNAVAILABLE.wireCode),
         )
+    }
+
+    @Test
+    fun `onProjectionStarted from ERROR rejects transition and requests capture release`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        var releases = 0
+        val coordinator = DinoSessionCoordinator(
+            sessionRepository = FakeSessionRepo(),
+            settingsRepository = FakeSettingsRepo(),
+            permissionProvider = ChromePermissionProvider(context),
+            feedbackManager = FeedbackManager(context),
+            clockMs = { 98_000L },
+            onReleaseCaptureRequested = { releases++ },
+        )
+
+        coordinator.onCaptureError(ErrorCode.CAPTURE_INTERRUPTED, "Simulated error")
+        awaitCondition { coordinator.snapshot.value.engineState == EngineState.ERROR }
+        val releasesAfterError = releases
+
+        coordinator.onProjectionStarted()
+        awaitCondition { releases > releasesAfterError }
+        assertEquals(EngineState.ERROR, coordinator.snapshot.value.engineState)
+        assertFalse(coordinator.isCaptureActive())
+        assertFalse(coordinator.shouldAcceptFrames())
+    }
+
+    @Test
+    fun `losing Chrome foreground cancels pending gestures while transitioning to WAITING_FOR_CHROME`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val expectedComponent = ComponentName(context, DinoAccessibilityService::class.java).flattenToString()
+        Settings.Secure.putString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+            expectedComponent,
+        )
+        var chromeForeground = true
+        var now = 99_000L
+        val fakeController = FakeController(nextResult = true)
+        val coordinator = DinoSessionCoordinator(
+            detector = FakeDetector(),
+            sessionRepository = FakeSessionRepo(),
+            settingsRepository = FakeSettingsRepo(),
+            permissionProvider = ChromePermissionProvider(context),
+            feedbackManager = FeedbackManager(context),
+            controllerProvider = { fakeController },
+            isChromeForegroundProvider = { chromeForeground },
+            isAccessibilityConnectedProvider = { true },
+            clockMs = { now },
+        )
+
+        coordinator.onProjectionStarted()
+        awaitCondition { coordinator.shouldAcceptFrames() }
+        now += 100L
+        coordinator.submitFrame(GrayscaleFrame(240, 180, now, ByteArray(240 * 180)))
+        awaitCondition { coordinator.snapshot.value.engineState == EngineState.RUNNING }
+
+        val cancelsBefore = fakeController.cancelCalls
+        chromeForeground = false
+        now += 100L
+        coordinator.submitFrame(GrayscaleFrame(240, 180, now, ByteArray(240 * 180)))
+        awaitCondition { coordinator.snapshot.value.engineState == EngineState.WAITING_FOR_CHROME }
+        assertTrue(fakeController.cancelCalls > cancelsBefore)
+
+        coordinator.stopSession()
+        awaitCondition { coordinator.snapshot.value.engineState == EngineState.IDLE }
     }
 }

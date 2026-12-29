@@ -130,7 +130,7 @@ data class PermissionSnapshot(
     val supportedScreenLayout: Boolean = true,
 ) {
     val canRunAssistedGestures: Boolean
-        get() = chromeInstalled && accessibilityEnabled && serviceAvailable
+        get() = chromeInstalled && accessibilityEnabled && accessibilityConnected && serviceAvailable
 }
 
 data class CalibrationSummary(

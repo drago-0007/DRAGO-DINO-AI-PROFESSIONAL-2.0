@@ -182,13 +182,14 @@ class DinoSessionCoordinator(
 
     fun onProjectionStarted() {
         if (emergencyStopped.get()) return
-        activeProjectionState.set(true)
         consecutiveProcessingErrors.set(0)
         minValidFrameTimestampMs.set(clockMs())
         scope.launch {
+            var releaseRequested = false
             stateLock.withLock {
                 if (emergencyStopped.get()) {
                     activeProjectionState.set(false)
+                    releaseRequested = true
                     return@withLock
                 }
                 val mode = effectiveControlMode()
@@ -200,7 +201,30 @@ class DinoSessionCoordinator(
                 if (stateMachine.currentState == EngineState.IDLE) {
                     stateMachine.transitionTo(EngineState.CHECKING_PERMISSIONS)
                 }
-                stateMachine.transitionTo(next)
+                val transition = stateMachine.transitionTo(next)
+                if (transition !is TransitionResult.Allowed) {
+                    activeProjectionState.set(false)
+                    acceptingFrames.set(false)
+                    releaseRequested = true
+                    val err = AppError(
+                        ErrorCode.CAPTURE_INTERRUPTED,
+                        clockMs(),
+                        "Cannot start capture from state ${stateMachine.currentState.name}",
+                    )
+                    recordErrorCode(err.code.wireCode)
+                    _snapshot.update {
+                        it.copy(
+                            activeError = err,
+                            lastEventMessage = "Capture start rejected from ${stateMachine.currentState.name}",
+                            diagnostics = it.diagnostics.copy(
+                                captureActive = false,
+                                recentErrorCodes = recentErrors.toList(),
+                            ),
+                        )
+                    }
+                    return@withLock
+                }
+                activeProjectionState.set(true)
                 acceptingFrames.set(true)
                 _snapshot.update {
                     it.copy(
@@ -218,6 +242,9 @@ class DinoSessionCoordinator(
                         diagnostics = it.diagnostics.copy(captureActive = true),
                     )
                 }
+            }
+            if (releaseRequested) {
+                runCatching { onReleaseCaptureRequested?.invoke() }
             }
         }
     }
@@ -300,6 +327,9 @@ class DinoSessionCoordinator(
         if (emergencyStopped.get()) return
         scope.launch {
             stateLock.withLock {
+                if (emergencyStopped.get()) {
+                    return@withLock
+                }
                 if (!activeProjectionState.get()) {
                     setErrorLocked(AppError(ErrorCode.CAPTURE_INTERRUPTED, clockMs(), "No active projection"))
                     return@withLock
@@ -549,6 +579,7 @@ class DinoSessionCoordinator(
             }
 
             if (mode == ControlMode.ASSISTED_GESTURE && !chromeForeground) {
+                controllerProvider()?.cancelPendingGestures()
                 if (stateMachine.canTransition(EngineState.WAITING_FOR_CHROME)) {
                     stateMachine.transitionTo(EngineState.WAITING_FOR_CHROME)
                 }
@@ -617,8 +648,9 @@ class DinoSessionCoordinator(
                     }
                 }
                 DetectionStatusTag.UNSUPPORTED_LAYOUT -> {
-                    stateMachine.transitionTo(EngineState.PAUSED)
                     acceptingFrames.set(false)
+                    controllerProvider()?.cancelPendingGestures()
+                    stateMachine.transitionTo(EngineState.PAUSED)
                     val err = AppError(ErrorCode.CALIBRATION_FAILED, now, detection.diagnosticReason)
                     recordErrorCode(err.code.wireCode)
                     _snapshot.update {
@@ -651,6 +683,7 @@ class DinoSessionCoordinator(
 
             if (decision.shouldPauseLowConfidence && stateMachine.currentState == EngineState.RUNNING) {
                 acceptingFrames.set(false)
+                controllerProvider()?.cancelPendingGestures()
                 if (now - lastLowConfidenceWarningMs > 1800L) {
                     lastLowConfidenceWarningMs = now
                     feedbackManager.signalWarning(

@@ -34,13 +34,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.Image
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.example.R
 import com.example.domain.ControlMode
 import com.example.domain.SessionOutcome
@@ -150,14 +149,9 @@ fun HistoryScreen(
                                 verticalArrangement = Arrangement.spacedBy(spacing.md),
                                 modifier = Modifier.padding(spacing.lg),
                             ) {
-                                val previewPainter = if (LocalInspectionMode.current) {
-                                    painterResource(R.drawable.img_empty_sessions)
-                                } else null
-                                AsyncImage(
-                                    model = R.drawable.img_empty_sessions,
+                                Image(
+                                    painter = painterResource(R.drawable.img_empty_sessions),
                                     contentDescription = stringResource(R.string.history_empty_cd),
-                                    placeholder = previewPainter,
-                                    error = previewPainter,
                                     contentScale = ContentScale.Fit,
                                     modifier = Modifier.size(124.dp),
                                 )

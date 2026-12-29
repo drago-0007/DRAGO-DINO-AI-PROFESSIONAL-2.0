@@ -276,7 +276,12 @@ fun SettingsScreen(
         SettingsInfoDialog.PRIVACY -> AlertDialog(
             onDismissRequest = { infoDialog = SettingsInfoDialog.NONE },
             title = { Text(stringResource(R.string.about_privacy_title)) },
-            text = { Text(stringResource(R.string.about_privacy_body)) },
+            text = {
+                Text(
+                    "${stringResource(R.string.about_privacy_body)}\n\n" +
+                        stringResource(R.string.about_play_protect_body),
+                )
+            },
             confirmButton = { TextButton(onClick = { infoDialog = SettingsInfoDialog.NONE }) { Text("Close") } },
         )
         SettingsInfoDialog.HELP -> AlertDialog(

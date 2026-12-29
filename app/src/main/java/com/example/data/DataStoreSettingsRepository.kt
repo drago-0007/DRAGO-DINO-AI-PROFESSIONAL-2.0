@@ -13,6 +13,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.SessionSettings
 import com.example.domain.SettingsRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -36,7 +37,7 @@ class DataStoreSettingsRepository(
 
     override suspend fun updateSettings(
         transform: (SessionSettings) -> SessionSettings,
-    ): Result<SessionSettings> = runCatching {
+    ): Result<SessionSettings> = try {
         var result = SessionSettings()
         dataStore.edit { prefs ->
             val current = readAndValidate(prefs)
@@ -44,10 +45,14 @@ class DataStoreSettingsRepository(
             write(prefs, validated)
             result = validated
         }
-        result
+        Result.success(result)
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Result.failure(t)
     }
 
-    override suspend fun resetSettingsPreservingOnboarding(): Result<SessionSettings> = runCatching {
+    override suspend fun resetSettingsPreservingOnboarding(): Result<SessionSettings> = try {
         var result = SessionSettings()
         dataStore.edit { prefs ->
             val current = readAndValidate(prefs)
@@ -55,7 +60,11 @@ class DataStoreSettingsRepository(
             write(prefs, reset)
             result = reset
         }
-        result
+        Result.success(result)
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Result.failure(t)
     }
 
     private fun readAndValidate(prefs: Preferences): SessionSettings {

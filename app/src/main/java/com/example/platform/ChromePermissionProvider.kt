@@ -15,6 +15,7 @@ import android.util.DisplayMetrics
 import android.view.WindowManager
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import com.example.domain.PermissionSnapshot
 import com.example.domain.PermissionStatusProvider
 
@@ -45,7 +46,7 @@ class ChromePermissionProvider(
             projectionActive = projectionActive,
             chromeInForeground = DinoAccessibilityService.isChromeForeground.value,
             serviceAvailable = isAccessibilityServiceDeclared(),
-            androidApiSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N,
+            androidApiSupported = true, // minSdk = 24 guarantees API >= N
             supportedScreenLayout = supportedLayout,
         )
     }
@@ -131,7 +132,7 @@ class ChromePermissionProvider(
      */
     fun openChromeDino(): ChromeLaunchResult {
         val pkg = findInstalledChromePackage() ?: return ChromeLaunchResult.CHROME_NOT_INSTALLED
-        val dinoIntent = Intent(Intent.ACTION_VIEW, Uri.parse(CHROME_DINO_URL)).apply {
+        val dinoIntent = Intent(Intent.ACTION_VIEW, CHROME_DINO_URL.toUri()).apply {
             setPackage(pkg)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }

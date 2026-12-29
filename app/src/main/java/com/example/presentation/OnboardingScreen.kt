@@ -43,13 +43,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.Image
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.example.R
 import com.example.ui.theme.LocalDragoSpacing
 
@@ -123,19 +122,14 @@ fun OnboardingScreen(
                     .padding(vertical = spacing.lg),
                 verticalArrangement = Arrangement.spacedBy(spacing.lg),
             ) {
-                val previewPainter = if (LocalInspectionMode.current) {
-                    painterResource(R.drawable.img_demon_castle_banner)
-                } else null
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     color = MaterialTheme.colorScheme.surfaceContainerLowest,
                 ) {
-                    AsyncImage(
-                        model = R.drawable.img_demon_castle_banner,
+                    Image(
+                        painter = painterResource(R.drawable.img_demon_castle_banner),
                         contentDescription = stringResource(R.string.home_hero_cd),
-                        placeholder = previewPainter,
-                        error = previewPainter,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxWidth()
