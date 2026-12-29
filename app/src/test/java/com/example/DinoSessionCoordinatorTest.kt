@@ -4,23 +4,24 @@ import android.content.ComponentName
 import android.content.Context
 import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
-import com.example.domain.DetectionResult
-import com.example.domain.DetectionStatusTag
-import com.example.domain.DinoDetector
-import com.example.domain.EngineState
-import com.example.domain.ErrorCode
-import com.example.domain.GameController
-import com.example.domain.ObstacleCandidate
-import com.example.domain.ObstacleType
-import com.example.domain.SessionRecord
-import com.example.domain.SessionRepository
-import com.example.domain.SessionSettings
-import com.example.domain.SettingsRepository
+import com.example.core.ControlMode
+import com.example.core.DetectionResult
+import com.example.core.DetectionStatusTag
+import com.example.core.DinoDetector
+import com.example.core.EngineState
+import com.example.core.ErrorCode
+import com.example.core.GameController
+import com.example.core.GrayscaleFrame
+import com.example.core.ObstacleCandidate
+import com.example.core.ObstacleType
+import com.example.core.SessionRecord
+import com.example.core.SessionRepository
+import com.example.core.SessionSettings
+import com.example.core.SettingsRepository
 import com.example.platform.ChromePermissionProvider
 import com.example.platform.DinoAccessibilityService
 import com.example.platform.DinoSessionCoordinator
 import com.example.platform.FeedbackManager
-import com.example.vision.GrayscaleFrame
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -228,9 +229,9 @@ class DinoSessionCoordinatorTest {
             isAccessibilityConnectedProvider = { bound },
         )
 
-        assertEquals(com.example.domain.ControlMode.MANUAL_ASSIST, coordinator.effectiveControlMode())
+        assertEquals(ControlMode.MANUAL_ASSIST, coordinator.effectiveControlMode())
         bound = true
-        assertEquals(com.example.domain.ControlMode.ASSISTED_GESTURE, coordinator.effectiveControlMode())
+        assertEquals(ControlMode.ASSISTED_GESTURE, coordinator.effectiveControlMode())
     }
 
     @Test

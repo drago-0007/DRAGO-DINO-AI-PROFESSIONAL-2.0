@@ -1,9 +1,9 @@
 package com.example
 
-import com.example.domain.DetectionStatusTag
-import com.example.domain.ObstacleType
+import com.example.core.DetectionStatusTag
+import com.example.core.GrayscaleFrame
+import com.example.core.ObstacleType
 import com.example.vision.ChromeDinoVisionDetector
-import com.example.vision.GrayscaleFrame
 import com.example.vision.RgbaToGrayscaleConverter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

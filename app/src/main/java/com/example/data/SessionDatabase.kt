@@ -43,7 +43,7 @@ interface SessionDao {
 @Database(
     entities = [SessionEntity::class],
     version = 2,
-    exportSchema = false,
+    exportSchema = true,
 )
 abstract class SessionDatabase : RoomDatabase() {
     abstract fun sessionDao(): SessionDao

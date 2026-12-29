@@ -1,4 +1,4 @@
-package com.example.domain
+package com.example.core
 
 enum class ErrorCode(val wireCode: String) {
     MISSING_PERMISSION("DD-E001"),

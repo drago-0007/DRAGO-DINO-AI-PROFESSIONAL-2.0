@@ -1,4 +1,4 @@
-package com.example.domain
+package com.example.core
 
 sealed interface TransitionResult {
     data class Allowed(val from: EngineState, val to: EngineState) : TransitionResult

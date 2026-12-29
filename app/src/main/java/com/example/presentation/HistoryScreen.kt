@@ -41,9 +41,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.domain.ControlMode
-import com.example.domain.SessionOutcome
-import com.example.domain.SessionRecord
+import com.example.core.ControlMode
+import com.example.core.SessionOutcome
+import com.example.core.SessionRecord
 import com.example.ui.theme.LocalDragoSemanticColors
 import com.example.ui.theme.LocalDragoSpacing
 import java.text.DateFormat

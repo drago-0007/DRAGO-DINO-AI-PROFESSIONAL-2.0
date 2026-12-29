@@ -4,7 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
-import com.example.platform.ChromeLaunchResult
+import com.example.core.ChromeLaunchResult
 import com.example.platform.ChromePermissionProvider
 import com.example.platform.DinoAccessibilityService
 import org.junit.Assert.assertEquals

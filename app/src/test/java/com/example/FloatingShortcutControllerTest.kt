@@ -3,13 +3,13 @@ package com.example
 import android.content.Context
 import android.graphics.Color
 import androidx.test.core.app.ApplicationProvider
-import com.example.domain.ControlSnapshot
-import com.example.domain.EngineState
-import com.example.domain.SessionRecord
-import com.example.domain.SessionRepository
-import com.example.domain.SessionSettings
-import com.example.domain.SettingsRepository
-import com.example.platform.ChromeLaunchResult
+import com.example.core.ChromeLaunchResult
+import com.example.core.ControlSnapshot
+import com.example.core.EngineState
+import com.example.core.SessionRecord
+import com.example.core.SessionRepository
+import com.example.core.SessionSettings
+import com.example.core.SettingsRepository
 import com.example.platform.ChromePermissionProvider
 import com.example.platform.DinoSessionCoordinator
 import com.example.platform.FeedbackManager
@@ -130,7 +130,7 @@ class FloatingShortcutControllerTest {
         val controller = FloatingShortcutController(
             context = context,
             coordinator = coordinator,
-            permissionProvider = ChromePermissionProvider(context),
+            chromeLauncher = ChromePermissionProvider(context),
             isServiceBound = { serviceBound },
             clockMs = { now },
             onAttachStateChanged = { attached, err ->
@@ -228,7 +228,7 @@ class FloatingShortcutControllerTest {
         val controller = FloatingShortcutController(
             context = context,
             coordinator = coordinator,
-            permissionProvider = ChromePermissionProvider(context),
+            chromeLauncher = ChromePermissionProvider(context),
             isServiceBound = { true },
             clockMs = { 5_000L },
             onAttachStateChanged = { isNowAttached, _ -> attached = isNowAttached },

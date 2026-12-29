@@ -9,6 +9,7 @@
   - `FloatingShortcutControllerTest`: portrait/landscape clamping, 350ms debounce, state-to-action mapping, disconnected service guard, real `attach()`, verified 48dp minimum touch targets on all 4 buttons, real `performClick()` & drag handle `MotionEvent` dispatch, `detach()`.
   - `DataStoreSettingsAndRoomMigrationTest`: 10 concurrent `updateSettings()` calls with zero lost updates, real SQLite v1 fixture migrated via `SessionDatabase.MIGRATION_1_2` preserving rows with `errorCode = null`, corrupted enum/NaN/inverted timestamp safety.
   - `SessionSettingsAndErrorTest`: settings clamping, safe diagnostic path sanitization, and `PermissionSnapshot.canRunAssistedGestures` requiring both `accessibilityEnabled` and live `accessibilityConnected`.
+  - `CleanArchitectureRegressionTest` (4 tests): `AppHost` / `AppContainer` DI wiring, rejected `onProjectionStarted()` from `ERROR` preserving state & stale-frame timestamp guard, conflated mailbox releasing all displaced frame leases, and Room v2 exported schema JSON verification under `app/schemas/`.
 - **Instrumented Tests (`app/src/androidTest/`)**:
   - `ExampleInstrumentedTest`: package identity (`BuildConfig.APPLICATION_ID`).
   - `AppLaunchAndNavigationTest`: package ID `com.drago.dinoai`, verifies `INTERNET` and `SYSTEM_ALERT_WINDOW` are absent, verifies `ACTION_MAIN` launcher resolves.

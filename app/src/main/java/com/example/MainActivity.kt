@@ -58,9 +58,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.example.domain.AppError
-import com.example.domain.ErrorCode
-import com.example.platform.ChromeLaunchResult
+import com.example.core.AppError
+import com.example.core.ChromeLaunchResult
+import com.example.core.ErrorCode
 import com.example.platform.DinoAccessibilityService
 import com.example.platform.DinoCaptureService
 import com.example.presentation.HistoryScreen
@@ -87,12 +87,13 @@ private data class NavDestinationItem(
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels {
-        val app = application as DragoDinoApplication
+        val c = (application as DragoDinoApplication).container
         MainViewModel.Factory(
-            coordinator = app.coordinator,
-            sessionRepository = app.sessionRepository,
-            settingsRepository = app.settingsRepository,
-            permissionProvider = app.permissionProvider,
+            sessionController = c.sessionController,
+            sessionRepository = c.sessionRepository,
+            settingsRepository = c.settingsRepository,
+            permissionStatusProvider = c.permissionStatusProvider,
+            chromeLauncher = c.chromeLauncher,
         )
     }
 
@@ -163,13 +164,13 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
         if (result.resultCode == Activity.RESULT_OK && data != null) {
             val started = DinoCaptureService.startCapture(context, result.resultCode, data)
             if (!started) {
-                viewModel.coordinator.onCaptureError(
+                viewModel.sessionController.onCaptureError(
                     ErrorCode.UNSUPPORTED_ANDROID,
                     "Foreground capture service launch blocked by Android",
                 )
             }
         } else {
-            viewModel.coordinator.onProjectionDenied()
+            viewModel.sessionController.onProjectionDenied()
         }
         viewModel.refreshPermissions()
     }
@@ -230,26 +231,26 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
     }
 
     fun startProjectionRequest() {
-        viewModel.coordinator.beginSessionStartup()
+        viewModel.sessionController.beginSessionStartup()
         val mgr = context.getSystemService(MediaProjectionManager::class.java)
         if (mgr == null) {
-            viewModel.coordinator.onCaptureError(ErrorCode.UNSUPPORTED_ANDROID, "MediaProjectionManager unavailable")
+            viewModel.sessionController.onCaptureError(ErrorCode.UNSUPPORTED_ANDROID, "MediaProjectionManager unavailable")
             return
         }
         runCatching {
             projectionLauncher.launch(mgr.createScreenCaptureIntent())
         }.onFailure {
-            viewModel.coordinator.onCaptureError(ErrorCode.UNSUPPORTED_ANDROID, "Screen capture consent unavailable")
+            viewModel.sessionController.onCaptureError(ErrorCode.UNSUPPORTED_ANDROID, "Screen capture consent unavailable")
         }
     }
 
     fun stopSessionNormal() {
-        viewModel.coordinator.stopSession(reasonMessage = "Session stopped by user")
+        viewModel.sessionController.stopSession(reasonMessage = "Session stopped by user")
         viewModel.refreshPermissions()
     }
 
     fun emergencyStop() {
-        viewModel.coordinator.emergencyStop("Stopped via Emergency Stop")
+        viewModel.sessionController.emergencyStop("Stopped via Emergency Stop")
         viewModel.refreshPermissions()
     }
 
@@ -277,15 +278,15 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
                         overlayError = overlayError,
                         onRequestStartSession = ::startProjectionRequest,
                         onPause = {
-                            viewModel.coordinator.pauseSession("Paused by user")
+                            viewModel.sessionController.pauseSession("Paused by user")
                         },
                         onResume = {
-                            viewModel.coordinator.resumeSession()
+                            viewModel.sessionController.resumeSession()
                         },
                         onStop = ::stopSessionNormal,
                         onEmergencyStop = ::emergencyStop,
                         onOpenChrome = {
-                            val message = when (viewModel.permissionProvider.openChromeDino()) {
+                            val message = when (viewModel.chromeLauncher.openChromeDino()) {
                                 ChromeLaunchResult.OPENED_DINO_INTENT -> chromeDinoIntentSentMessage
                                 ChromeLaunchResult.OPENED_CHROME_HOME_ONLY -> chromeHomeFallbackMessage
                                 ChromeLaunchResult.CHROME_NOT_INSTALLED -> chromeMissingMessage
@@ -296,19 +297,19 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
                             }
                         },
                         onCopyDinoUrl = {
-                            val copied = viewModel.permissionProvider.copyChromeDinoUrl()
+                            val copied = viewModel.chromeLauncher.copyChromeDinoUrl()
                             scope.launch {
                                 snackbarHostState.showSnackbar(
                                     if (copied) dinoUrlCopiedMessage else dinoUrlCopyFailedMessage,
                                 )
                             }
                         },
-                        onOpenAccessibilitySettings = { viewModel.permissionProvider.openAccessibilitySettings() },
+                        onOpenAccessibilitySettings = { viewModel.chromeLauncher.openAccessibilitySettings() },
                         onRequestNotificationPermission = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                             } else {
-                                viewModel.permissionProvider.openNotificationSettings()
+                                viewModel.chromeLauncher.openNotificationSettings()
                             }
                         },
                         onCopyDiagnostics = ::copyDiagnostics,
@@ -335,7 +336,7 @@ private fun DragoDinoApp(viewModel: MainViewModel) {
                         onDarkThemeChange = viewModel::updateDarkTheme,
                         onShowDiagnosticsChange = viewModel::updateShowDiagnostics,
                         onFloatingShortcutsChange = viewModel::updateFloatingShortcutsEnabled,
-                        onOpenAccessibilitySettings = { viewModel.permissionProvider.openAccessibilitySettings() },
+                        onOpenAccessibilitySettings = { viewModel.chromeLauncher.openAccessibilitySettings() },
                         onClearHistory = { viewModel.clearHistory() },
                         onResetSettingsOnly = { viewModel.resetSettingsOnly() },
                         onReplayOnboarding = viewModel::replayOnboarding,

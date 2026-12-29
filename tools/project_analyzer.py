@@ -23,11 +23,42 @@ FORBIDDEN_PERMISSIONS = {
 }
 LEGACY_BRANDING_TOKENS = ("ic_dino_ai_logo", "img_lab_banner")
 EXPECTED_LAYER_RULES = {
-    "domain": {"domain", "vision"},  # Contracts.kt references GrayscaleFrame
-    "vision": {"domain", "vision"},
-    "data": {"data", "domain"},
+    "core": {"core"},
+    "vision": {"core", "vision"},
+    "data": {"core", "data"},
+    "platform": {"core", "vision", "platform"},
+    "presentation": {"core", "presentation", "ui"},
     "ui": {"ui"},
 }
+
+
+def find_cycles(graph: dict[str, set[str]]) -> list[list[str]]:
+    cycles: list[list[str]] = []
+    visiting: set[str] = set()
+    visited: set[str] = set()
+    stack: list[str] = []
+
+    def dfs(node: str) -> None:
+        visiting.add(node)
+        stack.append(node)
+        for nxt in sorted(graph.get(node, ())):
+            if nxt == node:
+                continue
+            if nxt in visiting:
+                idx = stack.index(nxt)
+                cycle = stack[idx:] + [nxt]
+                if cycle not in cycles:
+                    cycles.append(cycle)
+            elif nxt not in visited:
+                dfs(nxt)
+        stack.pop()
+        visiting.remove(node)
+        visited.add(node)
+
+    for n in sorted(graph):
+        if n not in visited:
+            dfs(n)
+    return cycles
 
 
 def iter_project_files(root: Path) -> list[Path]:
@@ -124,7 +155,11 @@ def analyze_project(root: Path) -> tuple[str, int]:
             warnings.append(f"{rel}: package '{pkg}' does not match directory path")
 
         layer = pkg.split(".")[2] if pkg.startswith("com.example.") and len(pkg.split(".")) >= 3 else "root"
+        if len(text.splitlines()) > 500:
+            warnings.append(f"{rel}: exceeds 500 lines ({len(text.splitlines())}L)")
         for imp in re.findall(r"^\s*import\s+([\w.]+)", text, re.MULTILINE):
+            if layer == "core" and (imp.startswith("android.") or imp.startswith("androidx.")):
+                errors.append(f"{rel}: core layer must remain pure Kotlin (forbidden import {imp})")
             if imp.startswith("com.example."):
                 if imp == "com.example.R" or imp == "com.example.BuildConfig":
                     continue
@@ -150,11 +185,17 @@ def analyze_project(root: Path) -> tuple[str, int]:
     if package_issues:
         errors.extend(package_issues)
     if layer_violations:
-        warnings.extend(layer_violations)
+        errors.extend(layer_violations)
+
+    cycles = find_cycles(layer_edges)
+    if cycles:
+        for c in cycles:
+            errors.append(f"Circular layer dependency detected: {' -> '.join(c)}")
 
     for src_layer in sorted(layer_edges):
         targets = ", ".join(sorted(layer_edges[src_layer]))
         lines.append(f"- `{src_layer}` -> `{targets}`")
+    lines.append(f"- Circular layer dependencies: **{len(cycles)}**")
     lines.append(f"- Duplicate top-level declarations: **{len(dup_decls)}**")
     lines.append(f"- Architectural layer violations: **{len(layer_violations)}**")
     lines.append("")

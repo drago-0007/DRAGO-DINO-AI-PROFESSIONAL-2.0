@@ -8,9 +8,9 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.RoomSessionRepository
 import com.example.data.SessionDatabase
 import com.example.data.SessionEntity
-import com.example.domain.ControlMode
-import com.example.domain.SessionOutcome
-import com.example.domain.SessionRecord
+import com.example.core.ControlMode
+import com.example.core.SessionOutcome
+import com.example.core.SessionRecord
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals

@@ -10,6 +10,8 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 
+import com.example.core.CaptureFeedback
+
 /**
  * Thread-safe optional audio & haptic cue helper.
  * Confines all ToneGenerator lifecycle calls strictly to the main looper to prevent
@@ -17,7 +19,7 @@ import android.os.VibratorManager
  */
 class FeedbackManager(
     context: Context,
-) {
+) : CaptureFeedback {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private var activeGenerator: ToneGenerator? = null
@@ -28,22 +30,22 @@ class FeedbackManager(
         lastVolume = -1
     }
 
-    fun signalAction(soundEnabled: Boolean, volume: Int, hapticsEnabled: Boolean, durationMs: Long = 35L) {
+    override fun signalAction(soundEnabled: Boolean, volume: Int, hapticsEnabled: Boolean, durationMs: Long) {
         if (hapticsEnabled) vibrate(durationMs)
         if (soundEnabled && volume > 0) playTone(ToneGenerator.TONE_PROP_BEEP, volume, 60)
     }
 
-    fun signalWarning(soundEnabled: Boolean, volume: Int, hapticsEnabled: Boolean) {
+    override fun signalWarning(soundEnabled: Boolean, volume: Int, hapticsEnabled: Boolean) {
         if (hapticsEnabled) vibrate(85L)
         if (soundEnabled && volume > 0) playTone(ToneGenerator.TONE_PROP_BEEP2, volume, 120)
     }
 
-    fun signalStop(soundEnabled: Boolean, volume: Int, hapticsEnabled: Boolean) {
+    override fun signalStop(soundEnabled: Boolean, volume: Int, hapticsEnabled: Boolean) {
         if (hapticsEnabled) vibrate(60L)
         if (soundEnabled && volume > 0) playTone(ToneGenerator.TONE_PROP_NACK, volume, 100)
     }
 
-    fun release() {
+    override fun release() {
         mainHandler.post {
             mainHandler.removeCallbacks(releaseRunnable)
             releaseRunnable.run()

@@ -1,8 +1,8 @@
 package com.example
 
-import com.example.domain.EngineState
-import com.example.domain.EngineStateMachine
-import com.example.domain.TransitionResult
+import com.example.core.EngineState
+import com.example.core.EngineStateMachine
+import com.example.core.TransitionResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test

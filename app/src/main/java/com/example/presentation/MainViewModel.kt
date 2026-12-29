@@ -3,14 +3,15 @@ package com.example.presentation
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.example.domain.ControlSnapshot
-import com.example.domain.PermissionSnapshot
-import com.example.domain.SessionRecord
-import com.example.domain.SessionRepository
-import com.example.domain.SessionSettings
-import com.example.domain.SettingsRepository
-import com.example.platform.ChromePermissionProvider
-import com.example.platform.DinoSessionCoordinator
+import com.example.core.ChromeLauncher
+import com.example.core.ControlSnapshot
+import com.example.core.PermissionSnapshot
+import com.example.core.PermissionStatusProvider
+import com.example.core.SessionController
+import com.example.core.SessionRecord
+import com.example.core.SessionRepository
+import com.example.core.SessionSettings
+import com.example.core.SettingsRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,14 +38,19 @@ sealed interface UiMessage {
     data class SettingsSaveFailed(val detail: String?) : UiMessage
 }
 
+/**
+ * Presentation ViewModel depending strictly on [com.example.core] interfaces —
+ * zero imports from concrete platform or data classes.
+ */
 class MainViewModel(
-    val coordinator: DinoSessionCoordinator,
+    val sessionController: SessionController,
     private val sessionRepository: SessionRepository,
     private val settingsRepository: SettingsRepository,
-    val permissionProvider: ChromePermissionProvider,
+    private val permissionStatusProvider: PermissionStatusProvider,
+    val chromeLauncher: ChromeLauncher,
 ) : ViewModel() {
 
-    val controlSnapshot: StateFlow<ControlSnapshot> = coordinator.snapshot
+    val controlSnapshot: StateFlow<ControlSnapshot> = sessionController.snapshot
 
     val settings: StateFlow<SessionSettings> = settingsRepository.settings.stateIn(
         scope = viewModelScope,
@@ -55,7 +61,7 @@ class MainViewModel(
     private val _settingsLoaded = MutableStateFlow(false)
     val settingsLoaded: StateFlow<Boolean> = _settingsLoaded.asStateFlow()
 
-    private val _permissions = MutableStateFlow(permissionProvider.snapshot(projectionActive = false))
+    private val _permissions = MutableStateFlow(permissionStatusProvider.snapshot(projectionActive = false))
     val permissions: StateFlow<PermissionSnapshot> = _permissions.asStateFlow()
 
     private val _uiMessages = MutableSharedFlow<UiMessage>(extraBufferCapacity = 8)
@@ -70,7 +76,7 @@ class MainViewModel(
         viewModelScope.launch {
             settingsRepository.settings.collect {
                 _settingsLoaded.value = true
-                coordinator.refreshControlMode()
+                sessionController.refreshControlMode()
             }
         }
         observeHistory()
@@ -98,10 +104,10 @@ class MainViewModel(
     }
 
     fun refreshPermissions() {
-        _permissions.value = permissionProvider.snapshot(
-            projectionActive = coordinator.isCaptureActive(),
+        _permissions.value = permissionStatusProvider.snapshot(
+            projectionActive = sessionController.isCaptureActive(),
         )
-        coordinator.refreshControlMode()
+        sessionController.refreshControlMode()
     }
 
     private fun applySettingUpdate(transform: (SessionSettings) -> SessionSettings) {
@@ -162,21 +168,23 @@ class MainViewModel(
         }
     }
 
-    fun dismissError() = coordinator.dismissError()
+    fun dismissError() = sessionController.dismissError()
 
     class Factory(
-        private val coordinator: DinoSessionCoordinator,
+        private val sessionController: SessionController,
         private val sessionRepository: SessionRepository,
         private val settingsRepository: SettingsRepository,
-        private val permissionProvider: ChromePermissionProvider,
+        private val permissionStatusProvider: PermissionStatusProvider,
+        private val chromeLauncher: ChromeLauncher,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return MainViewModel(
-                coordinator = coordinator,
+                sessionController = sessionController,
                 sessionRepository = sessionRepository,
                 settingsRepository = settingsRepository,
-                permissionProvider = permissionProvider,
+                permissionStatusProvider = permissionStatusProvider,
+                chromeLauncher = chromeLauncher,
             ) as T
         }
     }

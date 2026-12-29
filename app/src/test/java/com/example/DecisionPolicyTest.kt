@@ -1,14 +1,14 @@
 package com.example
 
-import com.example.domain.ControlMode
-import com.example.domain.DecisionPolicy
-import com.example.domain.DetectionResult
-import com.example.domain.DetectionStatusTag
-import com.example.domain.DinoAction
-import com.example.domain.EngineState
-import com.example.domain.ObstacleCandidate
-import com.example.domain.ObstacleType
-import com.example.domain.SessionSettings
+import com.example.core.ControlMode
+import com.example.core.DecisionPolicy
+import com.example.core.DetectionResult
+import com.example.core.DetectionStatusTag
+import com.example.core.DinoAction
+import com.example.core.EngineState
+import com.example.core.ObstacleCandidate
+import com.example.core.ObstacleType
+import com.example.core.SessionSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

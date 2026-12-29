@@ -16,19 +16,14 @@ import android.view.WindowManager
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
-import com.example.domain.PermissionSnapshot
-import com.example.domain.PermissionStatusProvider
-
-enum class ChromeLaunchResult {
-    OPENED_DINO_INTENT,
-    OPENED_CHROME_HOME_ONLY,
-    CHROME_NOT_INSTALLED,
-    LAUNCH_FAILED,
-}
+import com.example.core.ChromeLaunchResult
+import com.example.core.ChromeLauncher
+import com.example.core.PermissionSnapshot
+import com.example.core.PermissionStatusProvider
 
 class ChromePermissionProvider(
     private val context: Context,
-) : PermissionStatusProvider {
+) : PermissionStatusProvider, ChromeLauncher {
 
     override fun snapshot(projectionActive: Boolean): PermissionSnapshot {
         val chromePkg = findInstalledChromePackage()
@@ -41,7 +36,6 @@ class ChromePermissionProvider(
             chromePackageName = chromePkg,
             accessibilityEnabled = accessibilitySettingOn,
             accessibilityConnected = serviceBound,
-            overlayPermissionGranted = canDrawOverlays(),
             notificationGranted = notifGranted,
             projectionActive = projectionActive,
             chromeInForeground = DinoAccessibilityService.isChromeForeground.value,
@@ -62,8 +56,6 @@ class ChromePermissionProvider(
         }
         true
     }.getOrDefault(false)
-
-    fun canDrawOverlays(): Boolean = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
 
     private fun isSupportedScreenLayout(): Boolean {
         val wm = context.getSystemService(WindowManager::class.java) ?: return true
@@ -130,7 +122,7 @@ class ChromePermissionProvider(
      * Note: Chrome Mobile versions may block external apps from opening internal chrome:// URLs.
      * Falls back to Chrome's main launcher activity and returns an honest ChromeLaunchResult.
      */
-    fun openChromeDino(): ChromeLaunchResult {
+    override fun openChromeDino(): ChromeLaunchResult {
         val pkg = findInstalledChromePackage() ?: return ChromeLaunchResult.CHROME_NOT_INSTALLED
         val dinoIntent = Intent(Intent.ACTION_VIEW, CHROME_DINO_URL.toUri()).apply {
             setPackage(pkg)
@@ -150,7 +142,7 @@ class ChromePermissionProvider(
         }
     }
 
-    fun openChrome(): Boolean {
+    override fun openChrome(): Boolean {
         val pkg = findInstalledChromePackage() ?: return false
         return runCatching {
             val launchIntent = context.packageManager.getLaunchIntentForPackage(pkg)?.apply {
@@ -161,7 +153,7 @@ class ChromePermissionProvider(
         }.getOrDefault(false)
     }
 
-    fun openAccessibilitySettings(): Boolean = runCatching {
+    override fun openAccessibilitySettings(): Boolean = runCatching {
         context.startActivity(
             Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -170,7 +162,7 @@ class ChromePermissionProvider(
         true
     }.getOrDefault(false)
 
-    fun openNotificationSettings(): Boolean = runCatching {
+    override fun openNotificationSettings(): Boolean = runCatching {
         val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
                 putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
@@ -185,7 +177,7 @@ class ChromePermissionProvider(
         true
     }.getOrDefault(false)
 
-    fun openAppInfo(): Boolean = runCatching {
+    override fun openAppInfo(): Boolean = runCatching {
         context.startActivity(
             Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                 data = Uri.fromParts("package", context.packageName, null)
@@ -195,7 +187,7 @@ class ChromePermissionProvider(
         true
     }.getOrDefault(false)
 
-    fun copyChromeDinoUrl(): Boolean = runCatching {
+    override fun copyChromeDinoUrl(): Boolean = runCatching {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             ?: return false
         cm.setPrimaryClip(ClipData.newPlainText("Chrome Dino URL", CHROME_DINO_URL))

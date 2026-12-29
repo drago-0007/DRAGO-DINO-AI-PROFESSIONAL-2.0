@@ -1,9 +1,6 @@
 package com.example.platform
 
-import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -22,12 +19,10 @@ import android.os.IBinder
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.WindowManager
-import androidx.core.app.NotificationCompat
-import com.example.DragoDinoApplication
-import com.example.MainActivity
-import com.example.R
-import com.example.domain.EngineState
-import com.example.domain.ErrorCode
+import com.example.core.AppHost
+import com.example.core.EngineState
+import com.example.core.ErrorCode
+import com.example.core.SessionController
 import com.example.vision.RgbaToGrayscaleConverter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,7 +41,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - Supports ACTION_RELEASE_ONLY so coordinator-initiated Normal/Emergency Stop never double-stops.
  * - Skips RGBA conversion completely when session is paused/idle/stopped.
  * - Adapts VirtualDisplay dimensions cleanly on orientation changes under resourceLock.
- * - Releases all resources on every exit path.
+ * - Uses [AppHost] abstraction instead of importing Application/Activity directly.
  */
 class DinoCaptureService : Service() {
 
@@ -68,9 +63,9 @@ class DinoCaptureService : Service() {
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
-            val coordinator = appCoordinator()
+            val controller = appController()
             releaseCaptureResources()
-            coordinator?.onProjectionRevoked()
+            controller?.onProjectionRevoked()
             stopSelfCleanly()
         }
     }
@@ -80,7 +75,7 @@ class DinoCaptureService : Service() {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
-        createNotificationChannel()
+        CaptureNotificationFactory.createChannel(this)
         observeCoordinatorForNotification()
     }
 
@@ -100,13 +95,13 @@ class DinoCaptureService : Service() {
                 }
                 if (resultCode == Int.MIN_VALUE || resultData == null) {
                     startingInProgress.set(false)
-                    appCoordinator()?.onCaptureError(ErrorCode.PERMISSION_DENIED, "Missing projection consent token")
+                    appController()?.onCaptureError(ErrorCode.PERMISSION_DENIED, "Missing projection consent token")
                     stopSelfCleanly()
                     return START_NOT_STICKY
                 }
                 if (!startForegroundSafe(EngineState.CALIBRATING)) {
                     startingInProgress.set(false)
-                    appCoordinator()?.onCaptureError(
+                    appController()?.onCaptureError(
                         ErrorCode.UNSUPPORTED_ANDROID,
                         "Foreground mediaProjection promotion rejected by Android",
                     )
@@ -119,29 +114,23 @@ class DinoCaptureService : Service() {
                     startingInProgress.set(false)
                 }
             }
-            ACTION_PAUSE -> {
-                appCoordinator()?.pauseSession("Paused from notification")
-            }
-            ACTION_RESUME -> {
-                appCoordinator()?.resumeSession()
-            }
+            ACTION_PAUSE -> appController()?.pauseSession("Paused from notification")
+            ACTION_RESUME -> appController()?.resumeSession()
             ACTION_RELEASE_ONLY -> {
                 releaseCaptureResources()
                 stopSelfCleanly()
             }
             ACTION_STOP_NORMAL -> {
                 releaseCaptureResources()
-                appCoordinator()?.stopSession(reasonMessage = "Stopped from notification")
+                appController()?.stopSession(reasonMessage = "Stopped from notification")
                 stopSelfCleanly()
             }
             ACTION_STOP, ACTION_EMERGENCY_STOP -> {
                 releaseCaptureResources()
-                appCoordinator()?.emergencyStop("Stopped via Emergency Stop")
+                appController()?.emergencyStop("Stopped via Emergency Stop")
                 stopSelfCleanly()
             }
-            else -> {
-                stopSelfCleanly()
-            }
+            else -> stopSelfCleanly()
         }
         return START_NOT_STICKY
     }
@@ -159,10 +148,9 @@ class DinoCaptureService : Service() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        // TRIM_MEMORY_UI_HIDDEN (20) fires every time the user switches to Chrome — do NOT stop capture for it.
         if (isCriticalMemoryPressure(level)) {
             releaseCaptureResources()
-            appCoordinator()?.onCaptureError(ErrorCode.LOW_MEMORY, "Low memory release triggered")
+            appController()?.onCaptureError(ErrorCode.LOW_MEMORY, "Low memory release triggered")
             stopSelfCleanly()
         }
     }
@@ -174,7 +162,7 @@ class DinoCaptureService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
         releaseCaptureResources()
-        appCoordinator()?.stopSession(reasonMessage = "App closed — capture stopped safely")
+        appController()?.stopSession(reasonMessage = "App closed — capture stopped safely")
         stopSelfCleanly()
     }
 
@@ -186,9 +174,12 @@ class DinoCaptureService : Service() {
         super.onDestroy()
     }
 
-    /** Returns true ONLY when Android accepts the foreground mediaProjection promotion. */
     private fun startForegroundSafe(state: EngineState): Boolean {
-        val notification = buildNotification(state)
+        val notification = CaptureNotificationFactory.build(
+            context = this,
+            state = state,
+            mainActivityClassName = appHost()?.mainActivityClassName,
+        )
         return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
@@ -212,7 +203,6 @@ class DinoCaptureService : Service() {
 
             val thread = HandlerThread("DragoCaptureThread").apply { start() }
             val handler = Handler(thread.looper)
-
             projection.registerCallback(projectionCallback, handler)
 
             val (capW, capH, densityDpi) = computeCaptureDimensions()
@@ -240,10 +230,10 @@ class DinoCaptureService : Service() {
                 lastHeight = capH
             }
 
-            appCoordinator()?.onProjectionStarted()
+            appController()?.onProjectionStarted()
         }.onFailure {
             releaseCaptureResources(resetStartingFlag = false)
-            appCoordinator()?.onCaptureError(
+            appController()?.onCaptureError(
                 ErrorCode.CAPTURE_INTERRUPTED,
                 "Failed to initialize virtual display capture",
             )
@@ -285,8 +275,8 @@ class DinoCaptureService : Service() {
     private fun handleIncomingImage(reader: ImageReader) {
         val image = runCatching { reader.acquireLatestImage() }.getOrNull() ?: return
         try {
-            val coordinator = appCoordinator() ?: return
-            if (!coordinator.shouldAcceptFrames()) return
+            val controller = appController() ?: return
+            if (!controller.shouldAcceptFrames()) return
 
             val now = System.currentTimeMillis()
             if (now - lastProcessedMs < MIN_FRAME_INTERVAL_MS) return
@@ -303,10 +293,8 @@ class DinoCaptureService : Service() {
                     rowStride = plane.rowStride,
                     timestampMs = now,
                 )
-                if (frame != null) {
-                    if (!coordinator.submitFrame(frame)) {
-                        frame.release()
-                    }
+                if (frame != null && !controller.submitFrame(frame)) {
+                    frame.release()
                 }
             } finally {
                 isConverting.set(false)
@@ -317,17 +305,16 @@ class DinoCaptureService : Service() {
     }
 
     private fun observeCoordinatorForNotification() {
-        val coordinator = appCoordinator() ?: return
+        val controller = appController() ?: return
         notificationObserverJob?.cancel()
         notificationObserverJob = serviceScope.launch {
-            coordinator.snapshot
+            controller.snapshot
                 .map { it.engineState }
                 .distinctUntilChanged()
                 .collect { state ->
-                    if (state == EngineState.IDLE || state == EngineState.ERROR) {
-                        return@collect
+                    if (state != EngineState.IDLE && state != EngineState.ERROR) {
+                        updateNotification(state)
                     }
-                    updateNotification(state)
                 }
         }
     }
@@ -398,81 +385,17 @@ class DinoCaptureService : Service() {
 
     private fun updateNotification(state: EngineState) {
         val mgr = getSystemService(NotificationManager::class.java) ?: return
-        runCatching { mgr.notify(NOTIFICATION_ID, buildNotification(state)) }
-    }
-
-    private fun buildNotification(state: EngineState): Notification {
-        val titleRes = when (state) {
-            EngineState.RUNNING -> R.string.notification_title_running
-            EngineState.PAUSED -> R.string.notification_title_paused
-            EngineState.WAITING_FOR_CHROME -> R.string.notification_title_waiting
-            else -> R.string.notification_title_calibrating
-        }
-
-        val openAppIntent = PendingIntent.getActivity(
-            this,
-            REQ_OPEN_APP,
-            Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            },
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        val notification = CaptureNotificationFactory.build(
+            context = this,
+            state = state,
+            mainActivityClassName = appHost()?.mainActivityClassName,
         )
-
-        val stopIntent = PendingIntent.getService(
-            this,
-            REQ_STOP,
-            Intent(this, DinoCaptureService::class.java).setAction(ACTION_EMERGENCY_STOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-
-        val toggleAction = if (state == EngineState.PAUSED) {
-            val resumeIntent = PendingIntent.getService(
-                this,
-                REQ_TOGGLE,
-                Intent(this, DinoCaptureService::class.java).setAction(ACTION_RESUME),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            NotificationCompat.Action(0, getString(R.string.notification_action_resume), resumeIntent)
-        } else {
-            val pauseIntent = PendingIntent.getService(
-                this,
-                REQ_TOGGLE,
-                Intent(this, DinoCaptureService::class.java).setAction(ACTION_PAUSE),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            NotificationCompat.Action(0, getString(R.string.notification_action_pause), pauseIntent)
-        }
-
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_demon_castle_monochrome)
-            .setContentTitle(getString(titleRes))
-            .setContentText(getString(R.string.notification_body_local))
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setContentIntent(openAppIntent)
-            .addAction(toggleAction)
-            .addAction(0, getString(R.string.notification_action_stop), stopIntent)
-            .build()
+        runCatching { mgr.notify(NOTIFICATION_ID, notification) }
     }
 
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val mgr = getSystemService(NotificationManager::class.java) ?: return
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.notification_channel_name),
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = getString(R.string.notification_channel_description)
-                setShowBadge(false)
-            }
-            mgr.createNotificationChannel(channel)
-        }
-    }
+    private fun appHost(): AppHost? = application as? AppHost
 
-    private fun appCoordinator(): DinoSessionCoordinator? =
-        (application as? DragoDinoApplication)?.coordinator
+    private fun appController(): SessionController? = appHost()?.sessionController
 
     companion object {
         const val CHANNEL_ID = "drago_dino_active_session"
@@ -491,9 +414,6 @@ class DinoCaptureService : Service() {
         var isRunning: Boolean = false
             private set
 
-        private const val REQ_OPEN_APP = 10
-        private const val REQ_TOGGLE = 11
-        private const val REQ_STOP = 12
         private const val MIN_FRAME_INTERVAL_MS = 80L
 
         fun startCapture(context: Context, resultCode: Int, data: Intent): Boolean {

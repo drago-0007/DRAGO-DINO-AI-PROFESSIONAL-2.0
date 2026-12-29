@@ -1,9 +1,7 @@
 package com.example.platform
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
@@ -11,20 +9,18 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.ImageButton
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.core.graphics.toColorInt
-import com.example.MainActivity
 import com.example.R
-import com.example.domain.ControlSnapshot
-import com.example.domain.EngineState
-import kotlin.math.abs
+import com.example.core.ChromeLaunchResult
+import com.example.core.ChromeLauncher
+import com.example.core.ControlSnapshot
+import com.example.core.EngineState
+import com.example.core.SessionController
 
 enum class ShortcutControl {
     PLAY_PAUSE,
@@ -48,16 +44,14 @@ enum class ShortcutStopAction {
  * Manages the global 4-control floating shortcut bar rendered via
  * [WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY].
  *
- * Design notes:
- * - Zero extra manifest permissions required (no SYSTEM_ALERT_WINDOW).
- * - Automatically removed whenever AccessibilityService disconnects or user disables the toggle.
- * - All 4 controls enforce 48dp minimum touch targets, 350ms tap debounce, real service-bound
- *   checks, and immediate visible Toast feedback.
+ * Zero extra permissions (no SYSTEM_ALERT_WINDOW) and zero direct dependency on
+ * concrete Activity/Application types.
  */
 class FloatingShortcutController(
     private val context: Context,
-    private val coordinator: DinoSessionCoordinator,
-    private val permissionProvider: ChromePermissionProvider,
+    private val coordinator: SessionController,
+    private val chromeLauncher: ChromeLauncher,
+    private val mainActivityClassName: String? = null,
     private val isServiceBound: () -> Boolean = { DinoAccessibilityService.isConnected.value },
     private val clockMs: () -> Long = { SystemClock.elapsedRealtime() },
     private val onAttachStateChanged: (attached: Boolean, errorReason: String?) -> Unit = { _, _ -> },
@@ -88,8 +82,28 @@ class FloatingShortcutController(
             return
         }
 
-        val (screenW, screenH) = currentScreenBounds()
-        val bar = buildBarView()
+        val (_, screenH) = currentScreenBounds()
+        val views = FloatingShortcutBarView.build(
+            context = context,
+            initialState = latestSnapshot.engineState,
+            onControlClick = ::handleControlClick,
+            onDragBy = { startX, startY, dx, dy, view ->
+                val params = layoutParams ?: return@build
+                val (sw, sh) = currentScreenBounds()
+                val (cx, cy) = clampPosition(
+                    x = (startX + dx).toInt(),
+                    y = (startY + dy).toInt(),
+                    viewW = view.width.coerceAtLeast(FloatingShortcutBarView.dpToPx(context, FloatingShortcutBarView.FALLBACK_BAR_W_DP)),
+                    viewH = view.height.coerceAtLeast(FloatingShortcutBarView.dpToPx(context, FloatingShortcutBarView.BUTTON_SIZE_DP)),
+                    screenW = sw,
+                    screenH = sh,
+                )
+                params.x = cx
+                params.y = cy
+                runCatching { windowManager?.updateViewLayout(view, params) }
+            },
+            currentOrigin = { layoutParams?.let { it.x to it.y } },
+        )
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -99,21 +113,20 @@ class FloatingShortcutController(
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dpToPx(INITIAL_X_DP)
-            y = (screenH / 3).coerceAtLeast(dpToPx(INITIAL_Y_MIN_DP))
+            x = FloatingShortcutBarView.dpToPx(context, FloatingShortcutBarView.INITIAL_X_DP)
+            y = (screenH / 3).coerceAtLeast(FloatingShortcutBarView.dpToPx(context, FloatingShortcutBarView.INITIAL_Y_MIN_DP))
         }
 
-        val attachResult = runCatching {
-            wm.addView(bar, params)
-        }
-
+        val attachResult = runCatching { wm.addView(views.root, params) }
         if (attachResult.isSuccess) {
-            rootView = bar
+            rootView = views.root
+            statusDotView = views.statusDot
+            playPauseButton = views.playPauseButton
+            barBackground = views.background
             layoutParams = params
             onAttachStateChanged(true, null)
-            // Clamp initial coordinates once measured
-            bar.post {
-                if (rootView === bar) {
+            views.root.post {
+                if (rootView === views.root) {
                     val (w, h) = currentScreenBounds()
                     clampAndUpdateLayout(w, h)
                 }
@@ -123,11 +136,7 @@ class FloatingShortcutController(
             val reason = attachResult.exceptionOrNull()?.message
                 ?: attachResult.exceptionOrNull()?.javaClass?.simpleName
                 ?: "Overlay rejected by Android"
-            rootView = null
-            statusDotView = null
-            playPauseButton = null
-            barBackground = null
-            layoutParams = null
+            clearViews()
             onAttachStateChanged(false, reason)
         }
     }
@@ -135,15 +144,14 @@ class FloatingShortcutController(
     fun updateState(snapshot: ControlSnapshot, chromeForeground: Boolean) {
         latestSnapshot = snapshot
         latestChromeForeground = chromeForeground
-        val dotBg = statusDotView?.background as? GradientDrawable
-        dotBg?.setColor(statusColorArgb(snapshot.engineState))
+        (statusDotView?.background as? GradientDrawable)?.setColor(statusColorArgb(snapshot.engineState))
 
         val borderColor = if (chromeForeground) {
-            COLOR_BORDER_CHROME_ACTIVE.toColorInt()
+            FloatingShortcutBarView.COLOR_BORDER_CHROME_ACTIVE.toColorInt()
         } else {
-            COLOR_BORDER_IDLE.toColorInt()
+            FloatingShortcutBarView.COLOR_BORDER_IDLE.toColorInt()
         }
-        barBackground?.setStroke(dpToPx(1), borderColor)
+        barBackground?.setStroke(FloatingShortcutBarView.dpToPx(context, 1), borderColor)
 
         val btn = playPauseButton ?: return
         val iconRes = when (resolvePlayPauseAction(snapshot)) {
@@ -156,7 +164,6 @@ class FloatingShortcutController(
     }
 
     fun onConfigurationChanged() {
-        if (rootView == null) return
         val view = rootView ?: return
         view.post {
             if (rootView === view) {
@@ -168,176 +175,19 @@ class FloatingShortcutController(
 
     fun detach() {
         val view = rootView
+        clearViews()
+        if (view != null) {
+            runCatching { windowManager?.removeViewImmediate(view) }
+        }
+        onAttachStateChanged(false, null)
+    }
+
+    private fun clearViews() {
         rootView = null
         statusDotView = null
         playPauseButton = null
         barBackground = null
         layoutParams = null
-        if (view != null) {
-            runCatching {
-                windowManager?.removeViewImmediate(view)
-            }
-        }
-        onAttachStateChanged(false, null)
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    private fun buildBarView(): LinearLayout {
-        val bg = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dpToPx(24).toFloat()
-            setColor(COLOR_BAR_BG.toColorInt())
-            setStroke(dpToPx(1), COLOR_BORDER_IDLE.toColorInt())
-        }
-        barBackground = bg
-
-        val container = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = bg
-            elevation = dpToPx(8).toFloat()
-            setPadding(dpToPx(6), dpToPx(2), dpToPx(6), dpToPx(2))
-        }
-
-        // Live status indicator dot
-        val dotSize = dpToPx(8)
-        val dot = View(context).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(statusColorArgb(latestSnapshot.engineState))
-            }
-            layoutParams = LinearLayout.LayoutParams(dotSize, dotSize).apply {
-                marginStart = dpToPx(6)
-                marginEnd = dpToPx(2)
-            }
-        }
-        statusDotView = dot
-        container.addView(dot)
-
-        // Drag handle with touch-slop detection
-        val dragHandle = ImageView(context).apply {
-            setImageResource(R.drawable.ic_shortcut_drag)
-            contentDescription = context.getString(R.string.shortcut_drag_cd)
-            scaleType = ImageView.ScaleType.CENTER
-            val size = dpToPx(32)
-            layoutParams = LinearLayout.LayoutParams(size, dpToPx(BUTTON_SIZE_DP))
-            setOnTouchListener(createDragTouchListener())
-        }
-        container.addView(dragHandle)
-
-        // 1. Play / Pause / Resume
-        val playPauseBtn = createShortcutButton(
-            iconRes = R.drawable.ic_shortcut_play,
-            contentDescRes = R.string.shortcut_action_play_pause_cd,
-        ) {
-            handleControlClick(ShortcutControl.PLAY_PAUSE)
-        }
-        playPauseButton = playPauseBtn
-        container.addView(playPauseBtn)
-
-        // 2. Emergency Stop
-        container.addView(
-            createShortcutButton(
-                iconRes = R.drawable.ic_shortcut_stop,
-                contentDescRes = R.string.shortcut_action_stop_cd,
-            ) {
-                handleControlClick(ShortcutControl.STOP)
-            },
-        )
-
-        // 3. Open Chrome (chrome://dino)
-        container.addView(
-            createShortcutButton(
-                iconRes = R.drawable.ic_shortcut_chrome,
-                contentDescRes = R.string.shortcut_action_chrome_cd,
-            ) {
-                handleControlClick(ShortcutControl.OPEN_CHROME)
-            },
-        )
-
-        // 4. Open DRAGO DINO AI app
-        container.addView(
-            createShortcutButton(
-                iconRes = R.drawable.ic_shortcut_app,
-                contentDescRes = R.string.shortcut_action_app_cd,
-            ) {
-                handleControlClick(ShortcutControl.OPEN_APP)
-            },
-        )
-
-        return container
-    }
-
-    private fun createShortcutButton(
-        iconRes: Int,
-        contentDescRes: Int,
-        onClick: () -> Unit,
-    ): ImageButton {
-        val touchSize = dpToPx(BUTTON_SIZE_DP)
-        return ImageButton(context).apply {
-            setImageResource(iconRes)
-            contentDescription = context.getString(contentDescRes)
-            setBackgroundColor(Color.TRANSPARENT)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            val pad = dpToPx(12)
-            setPadding(pad, pad, pad, pad)
-            layoutParams = LinearLayout.LayoutParams(touchSize, touchSize)
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun createDragTouchListener(): View.OnTouchListener {
-        val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-        return object : View.OnTouchListener {
-            private var startX = 0
-            private var startY = 0
-            private var downRawX = 0f
-            private var downRawY = 0f
-            private var dragging = false
-
-            @SuppressLint("ClickableViewAccessibility")
-            override fun onTouch(v: View, event: MotionEvent): Boolean {
-                val params = layoutParams ?: return false
-                val view = rootView ?: return false
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        startX = params.x
-                        startY = params.y
-                        downRawX = event.rawX
-                        downRawY = event.rawY
-                        dragging = false
-                        return true
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        val dx = event.rawX - downRawX
-                        val dy = event.rawY - downRawY
-                        if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
-                            dragging = true
-                        }
-                        if (dragging) {
-                            val (screenW, screenH) = currentScreenBounds()
-                            val (clampedX, clampedY) = clampPosition(
-                                x = (startX + dx).toInt(),
-                                y = (startY + dy).toInt(),
-                                viewW = view.width.coerceAtLeast(dpToPx(FALLBACK_BAR_W_DP)),
-                                viewH = view.height.coerceAtLeast(dpToPx(BUTTON_SIZE_DP)),
-                                screenW = screenW,
-                                screenH = screenH,
-                            )
-                            params.x = clampedX
-                            params.y = clampedY
-                            runCatching { windowManager?.updateViewLayout(view, params) }
-                        }
-                        return true
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        dragging = false
-                        return true
-                    }
-                    else -> return false
-                }
-            }
-        }
     }
 
     internal fun handleControlClick(control: ShortcutControl) {
@@ -363,11 +213,10 @@ class FloatingShortcutController(
                     showToast(R.string.shortcut_toast_paused)
                 }
                 ShortcutPlayPauseAction.OPEN_APP_TO_START -> {
-                    if (launchMainApp()) {
-                        showToast(R.string.shortcut_toast_start_in_app)
-                    } else {
-                        showToast(R.string.shortcut_toast_launch_app_failed)
-                    }
+                    showToast(
+                        if (launchMainApp()) R.string.shortcut_toast_start_in_app
+                        else R.string.shortcut_toast_launch_app_failed,
+                    )
                 }
             }
 
@@ -382,22 +231,24 @@ class FloatingShortcutController(
             }
 
             ShortcutControl.OPEN_CHROME -> {
-                val result = permissionProvider.openChromeDino()
-                showToast(chromeLaunchToastRes(result))
+                showToast(chromeLaunchToastRes(chromeLauncher.openChromeDino()))
             }
 
             ShortcutControl.OPEN_APP -> {
-                if (launchMainApp()) {
-                    showToast(R.string.shortcut_toast_open_app)
-                } else {
-                    showToast(R.string.shortcut_toast_launch_app_failed)
-                }
+                showToast(
+                    if (launchMainApp()) R.string.shortcut_toast_open_app
+                    else R.string.shortcut_toast_launch_app_failed,
+                )
             }
         }
     }
 
     private fun launchMainApp(): Boolean = runCatching {
-        val intent = Intent(context, MainActivity::class.java).apply {
+        val intent = if (!mainActivityClassName.isNullOrBlank()) {
+            Intent().setClassName(context, mainActivityClassName)
+        } else {
+            context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return false
+        }.apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP or
@@ -422,8 +273,8 @@ class FloatingShortcutController(
         val (clampedX, clampedY) = clampPosition(
             x = params.x,
             y = params.y,
-            viewW = view.width.coerceAtLeast(dpToPx(FALLBACK_BAR_W_DP)),
-            viewH = view.height.coerceAtLeast(dpToPx(BUTTON_SIZE_DP)),
+            viewW = view.width.coerceAtLeast(FloatingShortcutBarView.dpToPx(context, FloatingShortcutBarView.FALLBACK_BAR_W_DP)),
+            viewH = view.height.coerceAtLeast(FloatingShortcutBarView.dpToPx(context, FloatingShortcutBarView.BUTTON_SIZE_DP)),
             screenW = screenW,
             screenH = screenH,
         )
@@ -447,19 +298,8 @@ class FloatingShortcutController(
         }
     }
 
-    private fun dpToPx(dp: Int): Int =
-        (dp * context.resources.displayMetrics.density).toInt().coerceAtLeast(1)
-
     companion object {
         const val TAP_DEBOUNCE_MS = 350L
-        private const val BUTTON_SIZE_DP = 48
-        private const val FALLBACK_BAR_W_DP = 248
-        private const val INITIAL_X_DP = 12
-        private const val INITIAL_Y_MIN_DP = 96
-
-        private const val COLOR_BAR_BG = "#EE0D1215"
-        private const val COLOR_BORDER_IDLE = "#FF2B3A34"
-        private const val COLOR_BORDER_CHROME_ACTIVE = "#FF34D399"
 
         fun clampPosition(
             x: Int,
@@ -495,7 +335,9 @@ class FloatingShortcutController(
             }
 
         fun statusColorArgb(state: EngineState): Int = when (state) {
-            EngineState.RUNNING -> "#FF34D399".toColorInt()
+            EngineState.RUNNING,
+            EngineState.READY,
+            -> "#FF34D399".toColorInt()
             EngineState.PAUSED,
             EngineState.WAITING_FOR_CHROME,
             EngineState.GAME_OVER,
@@ -504,7 +346,6 @@ class FloatingShortcutController(
             EngineState.CHECKING_PERMISSIONS,
             -> "#FF38BDF8".toColorInt()
             EngineState.ERROR -> "#FFF87171".toColorInt()
-            EngineState.READY -> "#FF34D399".toColorInt()
             EngineState.STOPPING,
             EngineState.IDLE,
             -> "#FF94A3B8".toColorInt()

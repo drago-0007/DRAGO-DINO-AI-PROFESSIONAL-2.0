@@ -1,4 +1,4 @@
-package com.example.domain
+package com.example.core
 
 enum class EngineState {
     IDLE,
@@ -47,11 +47,6 @@ enum class DetectionStatusTag {
     REJECTED_SCREEN,
     UNSUPPORTED_LAYOUT,
     STALE_FRAME,
-}
-
-enum class ThemeMode {
-    DARK,
-    LIGHT,
 }
 
 data class SessionSettings(
@@ -121,7 +116,6 @@ data class PermissionSnapshot(
     val chromePackageName: String? = null,
     val accessibilityEnabled: Boolean = false,
     val accessibilityConnected: Boolean = false,
-    val overlayPermissionGranted: Boolean = false,
     val notificationGranted: Boolean = false,
     val projectionActive: Boolean = false,
     val chromeInForeground: Boolean = false,

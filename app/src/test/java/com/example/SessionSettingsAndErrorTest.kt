@@ -1,11 +1,11 @@
 package com.example
 
-import com.example.domain.AppError
-import com.example.domain.ControlMode
-import com.example.domain.EngineState
-import com.example.domain.ErrorCode
-import com.example.domain.PermissionSnapshot
-import com.example.domain.SessionSettings
+import com.example.core.AppError
+import com.example.core.ControlMode
+import com.example.core.EngineState
+import com.example.core.ErrorCode
+import com.example.core.PermissionSnapshot
+import com.example.core.SessionSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

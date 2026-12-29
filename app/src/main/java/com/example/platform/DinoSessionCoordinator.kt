@@ -1,32 +1,32 @@
 package com.example.platform
 
-import com.example.domain.AppError
-import com.example.domain.CalibrationSummary
-import com.example.domain.ControlMode
-import com.example.domain.ControlSnapshot
-import com.example.domain.DecisionPolicy
-import com.example.domain.DetectionResult
-import com.example.domain.DetectionStatusTag
-import com.example.domain.DiagnosticsMetrics
-import com.example.domain.DinoAction
-import com.example.domain.DinoDetector
-import com.example.domain.EngineState
-import com.example.domain.EngineStateMachine
-import com.example.domain.ErrorCode
-import com.example.domain.GameController
-import com.example.domain.SessionOutcome
-import com.example.domain.SessionRecord
-import com.example.domain.SessionRepository
-import com.example.domain.SessionSettings
-import com.example.domain.SettingsRepository
-import com.example.domain.TransitionResult
+import com.example.core.AppError
+import com.example.core.CalibrationSummary
+import com.example.core.CaptureFeedback
+import com.example.core.ControlMode
+import com.example.core.ControlSnapshot
+import com.example.core.DecisionPolicy
+import com.example.core.DiagnosticsMetrics
+import com.example.core.DinoAction
+import com.example.core.DinoDetector
+import com.example.core.EngineState
+import com.example.core.EngineStateMachine
+import com.example.core.ErrorCode
+import com.example.core.GameController
+import com.example.core.GrayscaleFrame
+import com.example.core.PermissionStatusProvider
+import com.example.core.SessionController
+import com.example.core.SessionOutcome
+import com.example.core.SessionRecord
+import com.example.core.SessionRepository
+import com.example.core.SessionSettings
+import com.example.core.SettingsRepository
+import com.example.core.TransitionResult
 import com.example.vision.ChromeDinoVisionDetector
-import com.example.vision.GrayscaleFrame
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -38,20 +38,18 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Single source of truth connecting the state machine, leased conflated vision mailbox,
- * safety-gated decision policy, Accessibility gesture dispatch, and local session storage.
+ * Single source of truth connecting the state machine, [FrameMailboxProcessor],
+ * [FrameEvaluationPipeline], Accessibility gesture dispatch, and local session storage.
  */
 class DinoSessionCoordinator(
     private val detector: DinoDetector = ChromeDinoVisionDetector(),
     private val decisionPolicy: DecisionPolicy = DecisionPolicy(),
     private val sessionRepository: SessionRepository,
     private val settingsRepository: SettingsRepository,
-    private val permissionProvider: ChromePermissionProvider,
-    private val feedbackManager: FeedbackManager,
+    private val permissionProvider: PermissionStatusProvider,
+    private val feedbackManager: CaptureFeedback,
     private val controllerProvider: () -> GameController? = {
         DinoAccessibilityService.currentController()
     },
@@ -63,95 +61,73 @@ class DinoSessionCoordinator(
     },
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     var onReleaseCaptureRequested: (() -> Unit)? = null,
-) {
+) : SessionController {
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val stateLock = Mutex()
     private val stateMachine = EngineStateMachine(EngineState.IDLE)
-
-    /**
-     * Explicit single-slot conflated mailbox:
-     * - Replaces any unread frame atomically.
-     * - Immediately releases the replaced frame's buffer lease AND increments [droppedFrameCounter].
-     * This guarantees accurate dropped-frame accounting (unlike blind Channel.CONFLATED.trySend()).
-     */
-    private val pendingFrame = AtomicReference<GrayscaleFrame?>(null)
-    private val frameWakeup = Channel<Unit>(capacity = Channel.CONFLATED)
+    private val mailbox = FrameMailboxProcessor()
 
     private val acceptingFrames = AtomicBoolean(false)
     private val emergencyStopped = AtomicBoolean(false)
     private val activeProjectionState = AtomicBoolean(false)
     private val sessionGeneration = AtomicInteger(0)
-    private val minValidFrameTimestampMs = AtomicLong(0L)
-    private val droppedFrameCounter = AtomicInteger(0)
-    private val consecutiveProcessingErrors = AtomicInteger(0)
-
-    private var processingLatencySumMs = 0L
-    private var processingLatencyCount = 0L
-    private val recentErrors = ArrayDeque<String>()
-    private var lastLowConfidenceWarningMs = 0L
 
     private val _snapshot = MutableStateFlow(ControlSnapshot())
-    val snapshot: StateFlow<ControlSnapshot> = _snapshot.asStateFlow()
+    override val snapshot: StateFlow<ControlSnapshot> = _snapshot.asStateFlow()
 
-    val settings: StateFlow<SessionSettings> = settingsRepository.settings.stateIn(
+    override val settings: StateFlow<SessionSettings> = settingsRepository.settings.stateIn(
         scope = scope,
         started = SharingStarted.Eagerly,
         initialValue = SessionSettings(),
+    )
+
+    private val evaluationPipeline = FrameEvaluationPipeline(
+        detector = detector,
+        decisionPolicy = decisionPolicy,
+        feedbackManager = feedbackManager,
+        mailbox = mailbox,
+        stateMachine = stateMachine,
+        snapshotFlow = _snapshot,
+        acceptingFrames = acceptingFrames,
+        emergencyStopped = emergencyStopped,
+        activeProjectionState = activeProjectionState,
+        sessionGeneration = sessionGeneration,
+        controllerProvider = controllerProvider,
+        isChromeForegroundProvider = isChromeForegroundProvider,
+        settingsProvider = { settings.value },
+        clockMs = clockMs,
     )
 
     init {
         startFrameConsumer()
     }
 
-    /** True only when MediaProjection capture is genuinely running (not merely checking permissions). */
-    fun isCaptureActive(): Boolean = activeProjectionState.get()
+    override fun isCaptureActive(): Boolean = activeProjectionState.get()
 
-    /**
-     * Synchronous fast check used by DinoCaptureService BEFORE allocating or converting RGBA bytes.
-     * Eliminates wasted CPU/RAM during Pause, Idle, Stopping, or Error states.
-     */
-    fun shouldAcceptFrames(): Boolean = acceptingFrames.get() && !emergencyStopped.get()
+    override fun shouldAcceptFrames(): Boolean = acceptingFrames.get() && !emergencyStopped.get()
 
-    /**
-     * Non-blocking conflated enqueue: keeps only the newest valid frame, releases any displaced
-     * unread frame immediately, and counts every drop accurately.
-     */
-    fun submitFrame(frame: GrayscaleFrame): Boolean {
-        if (!shouldAcceptFrames() || frame.timestampMs < minValidFrameTimestampMs.get()) {
-            droppedFrameCounter.incrementAndGet()
-            frame.release()
-            return false
-        }
-        val displaced = pendingFrame.getAndSet(frame)
-        if (displaced != null) {
-            droppedFrameCounter.incrementAndGet()
-            displaced.release()
-        }
-        frameWakeup.trySend(Unit)
-        return true
-    }
+    override fun submitFrame(frame: GrayscaleFrame): Boolean =
+        mailbox.enqueue(frame, accept = shouldAcceptFrames())
 
-    fun effectiveControlMode(currentSettings: SessionSettings = settings.value): ControlMode {
-        val accessibilityLive = isAccessibilityConnectedProvider()
-        return if (currentSettings.forceManualAssist || !accessibilityLive) {
+    override fun effectiveControlMode(currentSettings: SessionSettings): ControlMode =
+        if (currentSettings.forceManualAssist || !isAccessibilityConnectedProvider()) {
             ControlMode.MANUAL_ASSIST
         } else {
             ControlMode.ASSISTED_GESTURE
         }
+
+    override fun refreshControlMode() {
+        _snapshot.update { it.copy(controlMode = effectiveControlMode()) }
     }
 
-    fun refreshControlMode() {
-        val mode = effectiveControlMode()
-        _snapshot.update { it.copy(controlMode = mode) }
-    }
-
-    fun beginSessionStartup() {
+    override fun beginSessionStartup() {
         emergencyStopped.set(false)
         acceptingFrames.set(false)
-        consecutiveProcessingErrors.set(0)
         sessionGeneration.incrementAndGet()
         scope.launch {
             stateLock.withLock {
+                mailbox.resetProcessingErrors()
                 val perm = permissionProvider.snapshot(activeProjectionState.get())
                 if (!perm.chromeInstalled) {
                     setErrorLocked(AppError(ErrorCode.CHROME_UNAVAILABLE, clockMs(), "Chrome not installed"))
@@ -159,31 +135,25 @@ class DinoSessionCoordinator(
                 }
                 detector.reset()
                 decisionPolicy.reset()
-                droppedFrameCounter.set(0)
-                processingLatencySumMs = 0L
-                processingLatencyCount = 0L
-                drainConflatedFrames()
+                mailbox.resetMetrics()
+                mailbox.drain()
                 stateMachine.transitionTo(EngineState.CHECKING_PERMISSIONS)
                 _snapshot.value = ControlSnapshot(
                     engineState = stateMachine.currentState,
                     controlMode = effectiveControlMode(),
                     lastEventMessage = "Checking permissions & readiness",
                     sessionStartedAtMs = clockMs(),
-                    lastSessionStopped = false,
-                    lastStopWasEmergency = false,
                     diagnostics = DiagnosticsMetrics(
                         captureActive = activeProjectionState.get(),
-                        recentErrorCodes = recentErrors.toList(),
+                        recentErrorCodes = mailbox.recentErrorCodes(),
                     ),
                 )
             }
         }
     }
 
-    fun onProjectionStarted() {
+    override fun onProjectionStarted() {
         if (emergencyStopped.get()) return
-        consecutiveProcessingErrors.set(0)
-        minValidFrameTimestampMs.set(clockMs())
         scope.launch {
             var releaseRequested = false
             stateLock.withLock {
@@ -211,19 +181,22 @@ class DinoSessionCoordinator(
                         clockMs(),
                         "Cannot start capture from state ${stateMachine.currentState.name}",
                     )
-                    recordErrorCode(err.code.wireCode)
+                    mailbox.recordErrorCode(err.code.wireCode)
                     _snapshot.update {
                         it.copy(
                             activeError = err,
                             lastEventMessage = "Capture start rejected from ${stateMachine.currentState.name}",
                             diagnostics = it.diagnostics.copy(
                                 captureActive = false,
-                                recentErrorCodes = recentErrors.toList(),
+                                recentErrorCodes = mailbox.recentErrorCodes(),
                             ),
                         )
                     }
                     return@withLock
                 }
+                // Reset error counter & valid frame timestamp strictly under stateLock AFTER transition acceptance.
+                mailbox.resetProcessingErrors()
+                mailbox.setMinValidTimestamp(clockMs())
                 activeProjectionState.set(true)
                 acceptingFrames.set(true)
                 _snapshot.update {
@@ -249,18 +222,18 @@ class DinoSessionCoordinator(
         }
     }
 
-    fun onProjectionDenied() {
+    override fun onProjectionDenied() {
         activeProjectionState.set(false)
         acceptingFrames.set(false)
         scope.launch {
             stateLock.withLock {
-                drainConflatedFrames()
+                mailbox.drain()
                 if (stateMachine.currentState != EngineState.IDLE) {
                     stateMachine.emergencyStop()
                     stateMachine.transitionTo(EngineState.IDLE)
                 }
                 val err = AppError(ErrorCode.PERMISSION_DENIED, clockMs(), "MediaProjection declined")
-                recordErrorCode(err.code.wireCode)
+                mailbox.recordErrorCode(err.code.wireCode)
                 _snapshot.update {
                     it.copy(
                         engineState = EngineState.IDLE,
@@ -269,7 +242,7 @@ class DinoSessionCoordinator(
                         sessionStartedAtMs = null,
                         diagnostics = it.diagnostics.copy(
                             captureActive = false,
-                            recentErrorCodes = recentErrors.toList(),
+                            recentErrorCodes = mailbox.recentErrorCodes(),
                         ),
                     )
                 }
@@ -277,7 +250,7 @@ class DinoSessionCoordinator(
         }
     }
 
-    fun onProjectionRevoked() {
+    override fun onProjectionRevoked() {
         stopSession(
             outcome = SessionOutcome.PERMISSION_REVOKED,
             error = AppError(ErrorCode.PERMISSION_REVOKED, clockMs(), "System revoked MediaProjection"),
@@ -286,7 +259,7 @@ class DinoSessionCoordinator(
         )
     }
 
-    fun onCaptureError(code: ErrorCode, note: String) {
+    override fun onCaptureError(code: ErrorCode, note: String) {
         stopSession(
             outcome = SessionOutcome.ERROR,
             error = AppError(code, clockMs(), note),
@@ -295,16 +268,14 @@ class DinoSessionCoordinator(
         )
     }
 
-    fun pauseSession(reason: String = "Paused by user") {
-        // Flip acceptingFrames synchronously so DinoCaptureService immediately skips conversion.
+    override fun pauseSession(reason: String) {
         acceptingFrames.set(false)
         sessionGeneration.incrementAndGet()
         controllerProvider()?.cancelPendingGestures()
         scope.launch {
             stateLock.withLock {
-                drainConflatedFrames()
-                val res = stateMachine.transitionTo(EngineState.PAUSED)
-                if (res is TransitionResult.Allowed) {
+                mailbox.drain()
+                if (stateMachine.transitionTo(EngineState.PAUSED) is TransitionResult.Allowed) {
                     val s = settings.value
                     feedbackManager.signalWarning(s.soundEnabled, s.soundVolume, s.hapticsEnabled)
                     _snapshot.update {
@@ -313,7 +284,7 @@ class DinoSessionCoordinator(
                             lastEventMessage = reason,
                             manualCueAction = DinoAction.NONE,
                             diagnostics = it.diagnostics.copy(
-                                droppedFrames = droppedFrameCounter.get(),
+                                droppedFrames = mailbox.droppedFrames(),
                                 captureActive = activeProjectionState.get(),
                             ),
                         )
@@ -323,22 +294,20 @@ class DinoSessionCoordinator(
         }
     }
 
-    fun resumeSession() {
+    override fun resumeSession() {
         if (emergencyStopped.get()) return
         scope.launch {
             stateLock.withLock {
-                if (emergencyStopped.get()) {
-                    return@withLock
-                }
+                if (emergencyStopped.get()) return@withLock
                 if (!activeProjectionState.get()) {
                     setErrorLocked(AppError(ErrorCode.CAPTURE_INTERRUPTED, clockMs(), "No active projection"))
                     return@withLock
                 }
-                drainConflatedFrames()
+                mailbox.drain()
                 detector.reset()
                 decisionPolicy.reset()
-                consecutiveProcessingErrors.set(0)
-                minValidFrameTimestampMs.set(clockMs())
+                mailbox.resetProcessingErrors()
+                mailbox.setMinValidTimestamp(clockMs())
                 sessionGeneration.incrementAndGet()
                 val mode = effectiveControlMode()
                 val next = if (mode == ControlMode.ASSISTED_GESTURE && !isChromeForegroundProvider()) {
@@ -346,8 +315,7 @@ class DinoSessionCoordinator(
                 } else {
                     EngineState.CALIBRATING
                 }
-                val res = stateMachine.transitionTo(next)
-                if (res is TransitionResult.Allowed) {
+                if (stateMachine.transitionTo(next) is TransitionResult.Allowed) {
                     acceptingFrames.set(true)
                     _snapshot.update {
                         it.copy(
@@ -363,24 +331,19 @@ class DinoSessionCoordinator(
         }
     }
 
-    fun emergencyStop(reasonMessage: String = "Emergency Stop activated") {
+    override fun emergencyStop(reasonMessage: String) {
         emergencyStopped.set(true)
         acceptingFrames.set(false)
         sessionGeneration.incrementAndGet()
         controllerProvider()?.cancelPendingGestures()
-        stopSession(
-            outcome = SessionOutcome.STOPPED_BY_USER,
-            error = null,
-            reasonMessage = reasonMessage,
-            isEmergency = true,
-        )
+        stopSession(SessionOutcome.STOPPED_BY_USER, null, reasonMessage, isEmergency = true)
     }
 
-    fun stopSession(
-        outcome: SessionOutcome = SessionOutcome.STOPPED_BY_USER,
-        error: AppError? = null,
-        reasonMessage: String = "Session stopped safely",
-        isEmergency: Boolean = false,
+    override fun stopSession(
+        outcome: SessionOutcome,
+        error: AppError?,
+        reasonMessage: String,
+        isEmergency: Boolean,
     ) {
         val wasCaptureActive = activeProjectionState.get()
         acceptingFrames.set(false)
@@ -396,37 +359,29 @@ class DinoSessionCoordinator(
                     return@withLock
                 }
                 shouldReleaseCapture = activeProjectionState.getAndSet(false) || wasCaptureActive
-                drainConflatedFrames()
+                mailbox.drain()
                 val currentSnap = _snapshot.value
                 val startMs = currentSnap.sessionStartedAtMs
                 val endMs = clockMs()
-                if (error != null) recordErrorCode(error.code.wireCode)
+                if (error != null) mailbox.recordErrorCode(error.code.wireCode)
 
                 recordToSave = if (startMs != null && currentSnap.framesAnalyzed > 0) {
+                    val avgConf = if (currentSnap.confidenceSamples > 0) {
+                        (currentSnap.confidenceSum / currentSnap.confidenceSamples).coerceIn(0f, 1f)
+                    } else 0f
                     SessionRecord(
-                        startedAtEpochMs = startMs,
-                        endedAtEpochMs = endMs,
-                        durationMs = (endMs - startMs).coerceAtLeast(0L),
-                        outcome = outcome,
-                        controlMode = currentSnap.controlMode,
-                        verifiedScore = null,
-                        averageConfidence = if (currentSnap.confidenceSamples > 0) {
-                            (currentSnap.confidenceSum / currentSnap.confidenceSamples).coerceIn(0f, 1f)
-                        } else {
-                            0f
-                        },
-                        framesAnalyzed = currentSnap.framesAnalyzed,
-                        gesturesSent = currentSnap.gesturesSent,
-                        errorCode = error?.code?.wireCode,
+                        startedAtEpochMs = startMs, endedAtEpochMs = endMs,
+                        durationMs = (endMs - startMs).coerceAtLeast(0L), outcome = outcome,
+                        controlMode = currentSnap.controlMode, verifiedScore = null,
+                        averageConfidence = avgConf, framesAnalyzed = currentSnap.framesAnalyzed,
+                        gesturesSent = currentSnap.gesturesSent, errorCode = error?.code?.wireCode,
                     )
-                } else {
-                    null
-                }
+                } else null
 
                 stateMachine.emergencyStop()
                 detector.reset()
                 decisionPolicy.reset()
-                consecutiveProcessingErrors.set(0)
+                mailbox.resetProcessingErrors()
                 stateMachine.transitionTo(if (error != null) EngineState.ERROR else EngineState.IDLE)
                 val s = settings.value
                 feedbackManager.signalStop(s.soundEnabled, s.soundVolume, s.hapticsEnabled)
@@ -442,41 +397,30 @@ class DinoSessionCoordinator(
                     lastSessionStopped = error == null,
                     lastStopWasEmergency = error == null && isEmergency,
                     diagnostics = DiagnosticsMetrics(
-                        droppedFrames = droppedFrameCounter.get(),
+                        droppedFrames = mailbox.droppedFrames(),
                         captureActive = false,
-                        recentErrorCodes = recentErrors.toList(),
+                        recentErrorCodes = mailbox.recentErrorCodes(),
                     ),
                 )
-                if (error == null) {
-                    emergencyStopped.set(false)
-                }
+                if (error == null) emergencyStopped.set(false)
             }
-            if (shouldReleaseCapture) {
-                runCatching { onReleaseCaptureRequested?.invoke() }
-            }
-            if (recordToSave != null) {
-                val saveResult = sessionRepository.recordSession(recordToSave)
-                if (saveResult.isFailure) {
-                    stateLock.withLock {
-                        recordErrorCode(ErrorCode.STORAGE_UNAVAILABLE.wireCode)
-                        _snapshot.update {
-                            it.copy(
-                                diagnostics = it.diagnostics.copy(
-                                    recentErrorCodes = recentErrors.toList(),
-                                ),
-                            )
-                        }
+            if (shouldReleaseCapture) runCatching { onReleaseCaptureRequested?.invoke() }
+            if (recordToSave != null && sessionRepository.recordSession(recordToSave).isFailure) {
+                stateLock.withLock {
+                    mailbox.recordErrorCode(ErrorCode.STORAGE_UNAVAILABLE.wireCode)
+                    _snapshot.update {
+                        it.copy(diagnostics = it.diagnostics.copy(recentErrorCodes = mailbox.recentErrorCodes()))
                     }
                 }
             }
         }
     }
 
-    fun dismissError() {
+    override fun dismissError() {
         emergencyStopped.set(false)
-        consecutiveProcessingErrors.set(0)
         scope.launch {
             stateLock.withLock {
+                mailbox.resetProcessingErrors()
                 if (stateMachine.currentState == EngineState.ERROR) {
                     stateMachine.transitionTo(EngineState.IDLE)
                 }
@@ -493,14 +437,40 @@ class DinoSessionCoordinator(
 
     private fun startFrameConsumer() {
         scope.launch {
-            for (@Suppress("UNUSED_VARIABLE") signal in frameWakeup) {
-                val frame = pendingFrame.getAndSet(null) ?: continue
+            for (@Suppress("UNUSED_VARIABLE") signal in mailbox.wakeup) {
+                val frame = mailbox.pollNext() ?: continue
                 try {
-                    processLatestFrame(frame)
+                    val capturedGen = sessionGeneration.get()
+                    if (!shouldAcceptFrames() || !mailbox.isFrameTimestampValid(frame.timestampMs)) {
+                        mailbox.incrementDroppedFrame()
+                        continue
+                    }
+                    stateLock.withLock {
+                        val state = stateMachine.currentState
+                        if (capturedGen != sessionGeneration.get() ||
+                            emergencyStopped.get() ||
+                            !acceptingFrames.get() ||
+                            state == EngineState.IDLE ||
+                            state == EngineState.PAUSED ||
+                            state == EngineState.STOPPING ||
+                            state == EngineState.ERROR
+                        ) {
+                            return@withLock
+                        }
+                        val currentSettings = settings.value
+                        evaluationPipeline.evaluateLocked(
+                            frame = frame,
+                            capturedGen = capturedGen,
+                            currentSettings = currentSettings,
+                            mode = effectiveControlMode(currentSettings),
+                        )
+                    }
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (t: Throwable) {
-                    handleProcessingException(t)
+                    stateLock.withLock {
+                        evaluationPipeline.handleProcessingExceptionLocked(t, MAX_CONSECUTIVE_PROCESSING_ERRORS)
+                    }
                 } finally {
                     frame.release()
                 }
@@ -508,289 +478,15 @@ class DinoSessionCoordinator(
         }
     }
 
-    private suspend fun handleProcessingException(t: Throwable) {
-        val count = consecutiveProcessingErrors.incrementAndGet()
-        val errNote = AppError.sanitizeDiagnosticNote(
-            "Frame processing error (${t.javaClass.simpleName}) #$count",
-        )
-        stateLock.withLock {
-            recordErrorCode(ErrorCode.INTERNAL_ERROR.wireCode)
-            if (count >= MAX_CONSECUTIVE_PROCESSING_ERRORS) {
-                acceptingFrames.set(false)
-                controllerProvider()?.cancelPendingGestures()
-                if (stateMachine.canTransition(EngineState.PAUSED)) {
-                    stateMachine.transitionTo(EngineState.PAUSED)
-                }
-                val s = settings.value
-                feedbackManager.signalWarning(s.soundEnabled, s.soundVolume, s.hapticsEnabled)
-                _snapshot.update {
-                    it.copy(
-                        engineState = stateMachine.currentState,
-                        activeError = AppError(ErrorCode.INTERNAL_ERROR, clockMs(), errNote),
-                        lastEventMessage = "Paused safely after repeated detector errors",
-                        manualCueAction = DinoAction.NONE,
-                        diagnostics = it.diagnostics.copy(
-                            droppedFrames = droppedFrameCounter.get(),
-                            captureActive = activeProjectionState.get(),
-                            recentErrorCodes = recentErrors.toList(),
-                        ),
-                    )
-                }
-            } else {
-                _snapshot.update {
-                    it.copy(
-                        lastEventMessage = "Skipped frame after transient detector error",
-                        diagnostics = it.diagnostics.copy(
-                            droppedFrames = droppedFrameCounter.get(),
-                            recentErrorCodes = recentErrors.toList(),
-                        ),
-                    )
-                }
-            }
-        }
-    }
-
-    private suspend fun processLatestFrame(frame: GrayscaleFrame) {
-        val capturedGen = sessionGeneration.get()
-        if (!shouldAcceptFrames() || frame.timestampMs < minValidFrameTimestampMs.get()) {
-            droppedFrameCounter.incrementAndGet()
-            return
-        }
-
-        stateLock.withLock {
-            if (capturedGen != sessionGeneration.get() || emergencyStopped.get() || !acceptingFrames.get()) {
-                return@withLock
-            }
-            val state = stateMachine.currentState
-            if (state == EngineState.IDLE ||
-                state == EngineState.PAUSED ||
-                state == EngineState.STOPPING ||
-                state == EngineState.ERROR
-            ) {
-                return@withLock
-            }
-
-            val currentSettings = settings.value
-            val mode = effectiveControlMode(currentSettings)
-            val chromeForeground = if (mode == ControlMode.ASSISTED_GESTURE) {
-                isChromeForegroundProvider()
-            } else {
-                true
-            }
-
-            if (mode == ControlMode.ASSISTED_GESTURE && !chromeForeground) {
-                controllerProvider()?.cancelPendingGestures()
-                if (stateMachine.canTransition(EngineState.WAITING_FOR_CHROME)) {
-                    stateMachine.transitionTo(EngineState.WAITING_FOR_CHROME)
-                }
-                _snapshot.update {
-                    it.copy(
-                        engineState = stateMachine.currentState,
-                        controlMode = mode,
-                        lastEventMessage = "Waiting for Chrome foreground",
-                        manualCueAction = DinoAction.NONE,
-                    )
-                }
-                return@withLock
-            }
-
-            val startProcMs = clockMs()
-            val detection: DetectionResult = detector.analyze(frame)
-            consecutiveProcessingErrors.set(0)
-            val procDurationMs = (clockMs() - startProcMs).coerceAtLeast(0L)
-            processingLatencySumMs += procDurationMs
-            processingLatencyCount++
-            val avgProcMs = processingLatencySumMs / processingLatencyCount
-
-            val now = clockMs()
-            val threshold = currentSettings.confidenceThreshold()
-            val calibration = CalibrationSummary(
-                gameVisible = detection.gameDetected,
-                dinoDetected = detection.dinosaurDetected,
-                groundLineDetected = detection.groundLineYNormalized != null,
-                supportedLayout = detection.statusTag != DetectionStatusTag.UNSUPPORTED_LAYOUT,
-                confidenceSufficient = detection.confidence >= threshold,
-            )
-
-            when (detection.statusTag) {
-                DetectionStatusTag.GAME_ACTIVE -> {
-                    if (stateMachine.currentState == EngineState.WAITING_FOR_CHROME) {
-                        stateMachine.transitionTo(EngineState.CALIBRATING)
-                    }
-                    // Strict calibration gate: NEVER enter READY or RUNNING unless ALL calibration checks pass.
-                    if (calibration.isReady) {
-                        if (stateMachine.currentState == EngineState.CALIBRATING) {
-                            stateMachine.transitionTo(EngineState.READY)
-                        }
-                        if (stateMachine.currentState == EngineState.READY ||
-                            stateMachine.currentState == EngineState.GAME_OVER
-                        ) {
-                            stateMachine.transitionTo(EngineState.RUNNING)
-                        }
-                    }
-                }
-                DetectionStatusTag.GAME_OVER -> {
-                    // Fire warning sound/haptics strictly ONCE per genuine transition into GAME_OVER.
-                    if (stateMachine.currentState != EngineState.GAME_OVER &&
-                        stateMachine.canTransition(EngineState.GAME_OVER)
-                    ) {
-                        stateMachine.transitionTo(EngineState.GAME_OVER)
-                        feedbackManager.signalWarning(
-                            currentSettings.soundEnabled,
-                            currentSettings.soundVolume,
-                            currentSettings.hapticsEnabled,
-                        )
-                    }
-                }
-                DetectionStatusTag.GAME_CANDIDATE -> {
-                    if (stateMachine.currentState == EngineState.WAITING_FOR_CHROME) {
-                        stateMachine.transitionTo(EngineState.CALIBRATING)
-                    }
-                }
-                DetectionStatusTag.UNSUPPORTED_LAYOUT -> {
-                    acceptingFrames.set(false)
-                    controllerProvider()?.cancelPendingGestures()
-                    stateMachine.transitionTo(EngineState.PAUSED)
-                    val err = AppError(ErrorCode.CALIBRATION_FAILED, now, detection.diagnosticReason)
-                    recordErrorCode(err.code.wireCode)
-                    _snapshot.update {
-                        it.copy(
-                            engineState = EngineState.PAUSED,
-                            calibration = calibration,
-                            activeError = err,
-                            lastDetection = detection,
-                            lastEventMessage = detection.diagnosticReason,
-                        )
-                    }
-                    return@withLock
-                }
-                DetectionStatusTag.REJECTED_SCREEN, DetectionStatusTag.UNKNOWN, DetectionStatusTag.STALE_FRAME -> {
-                    if (stateMachine.currentState == EngineState.WAITING_FOR_CHROME) {
-                        stateMachine.transitionTo(EngineState.CALIBRATING)
-                    }
-                }
-            }
-
-            val decision = decisionPolicy.evaluate(
-                engineState = stateMachine.currentState,
-                controlMode = mode,
-                settings = currentSettings,
-                chromeInForeground = chromeForeground,
-                detection = detection,
-                nowMs = now,
-                emergencyStopped = emergencyStopped.get(),
-            )
-
-            if (decision.shouldPauseLowConfidence && stateMachine.currentState == EngineState.RUNNING) {
-                acceptingFrames.set(false)
-                controllerProvider()?.cancelPendingGestures()
-                if (now - lastLowConfidenceWarningMs > 1800L) {
-                    lastLowConfidenceWarningMs = now
-                    feedbackManager.signalWarning(
-                        currentSettings.soundEnabled,
-                        currentSettings.soundVolume,
-                        currentSettings.hapticsEnabled,
-                    )
-                }
-                stateMachine.transitionTo(EngineState.PAUSED)
-            } else if (
-                decision.action != DinoAction.NONE &&
-                mode == ControlMode.ASSISTED_GESTURE &&
-                !emergencyStopped.get() &&
-                capturedGen == sessionGeneration.get()
-            ) {
-                val controller = controllerProvider()
-                if (controller == null || !controller.isReadyForGestures()) {
-                    acceptingFrames.set(false)
-                    stateMachine.transitionTo(EngineState.PAUSED)
-                    val err = AppError(ErrorCode.SERVICE_DISCONNECTED, now, "Accessibility unavailable")
-                    recordErrorCode(err.code.wireCode)
-                    _snapshot.update {
-                        it.copy(
-                            engineState = EngineState.PAUSED,
-                            activeError = err,
-                            lastEventMessage = "Accessibility disconnected — paused safely",
-                        )
-                    }
-                    return@withLock
-                }
-                val onGestureResult: (Boolean) -> Unit = { succeeded ->
-                    if (succeeded && capturedGen == sessionGeneration.get() && !emergencyStopped.get()) {
-                        _snapshot.update { prev ->
-                            prev.copy(
-                                gesturesSent = prev.gesturesSent + 1,
-                                lastActionTimestampMs = now,
-                            )
-                        }
-                    }
-                }
-                when (decision.action) {
-                    DinoAction.JUMP -> controller.performJump(
-                        normalizedX = decision.targetXNorm,
-                        normalizedY = decision.targetYNorm,
-                        onResult = onGestureResult,
-                    )
-                    DinoAction.DUCK -> controller.performDuck(
-                        normalizedX = decision.targetXNorm,
-                        normalizedStartY = (decision.targetYNorm - 0.08f).coerceIn(0.28f, 0.70f),
-                        normalizedEndY = (decision.targetYNorm + 0.16f).coerceIn(0.45f, 0.85f),
-                        onResult = onGestureResult,
-                    )
-                    DinoAction.RESTART_TAP -> controller.performRestartTap(
-                        normalizedX = decision.targetXNorm,
-                        normalizedY = decision.targetYNorm,
-                        onResult = onGestureResult,
-                    )
-                    DinoAction.NONE -> Unit
-                }
-            }
-
-            _snapshot.update { prev ->
-                val confValid = detection.confidence in 0f..1f
-                prev.copy(
-                    engineState = stateMachine.currentState,
-                    controlMode = mode,
-                    lastDetection = detection,
-                    calibration = calibration,
-                    lastEventMessage = decision.reason,
-                    framesAnalyzed = prev.framesAnalyzed + 1,
-                    lastAction = if (decision.action != DinoAction.NONE) decision.action else prev.lastAction,
-                    confidenceSum = if (confValid) prev.confidenceSum + detection.confidence else prev.confidenceSum,
-                    confidenceSamples = if (confValid) prev.confidenceSamples + 1 else prev.confidenceSamples,
-                    manualCueAction = if (mode == ControlMode.MANUAL_ASSIST) decision.action else DinoAction.NONE,
-                    diagnostics = DiagnosticsMetrics(
-                        lastProcessingMs = procDurationMs,
-                        averageProcessingMs = avgProcMs,
-                        droppedFrames = droppedFrameCounter.get(),
-                        captureActive = activeProjectionState.get(),
-                        recentErrorCodes = recentErrors.toList(),
-                    ),
-                )
-            }
-        }
-    }
-
-    private fun drainConflatedFrames() {
-        pendingFrame.getAndSet(null)?.release()
-        while (frameWakeup.tryReceive().isSuccess) {
-            // discard stale wakeups
-        }
-    }
-
-    private fun recordErrorCode(code: String) {
-        recentErrors.addFirst(code)
-        while (recentErrors.size > 5) recentErrors.removeLast()
-    }
-
     private fun setErrorLocked(error: AppError) {
-        recordErrorCode(error.code.wireCode)
+        mailbox.recordErrorCode(error.code.wireCode)
         stateMachine.transitionTo(EngineState.ERROR)
         _snapshot.update {
             it.copy(
                 engineState = EngineState.ERROR,
                 activeError = error,
                 lastEventMessage = error.code.wireCode,
-                diagnostics = it.diagnostics.copy(recentErrorCodes = recentErrors.toList()),
+                diagnostics = it.diagnostics.copy(recentErrorCodes = mailbox.recentErrorCodes()),
             )
         }
     }

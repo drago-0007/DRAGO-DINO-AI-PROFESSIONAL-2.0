@@ -10,8 +10,8 @@ import android.util.DisplayMetrics
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.inputmethod.InputMethodManager
-import com.example.DragoDinoApplication
-import com.example.domain.GameController
+import com.example.core.AppHost
+import com.example.core.GameController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -95,15 +95,16 @@ class DinoAccessibilityService : AccessibilityService(), GameController {
     }
 
     private fun attachOverlayObserver() {
-        val app = application as? DragoDinoApplication ?: return
+        val host = application as? AppHost ?: return
         overlayObserverJob?.cancel()
         serviceScope?.cancel()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         serviceScope = scope
         val controller = FloatingShortcutController(
             context = this,
-            coordinator = app.coordinator,
-            permissionProvider = app.permissionProvider,
+            coordinator = host.sessionController,
+            chromeLauncher = host.chromeLauncher,
+            mainActivityClassName = host.mainActivityClassName,
             onAttachStateChanged = { attached, errorReason ->
                 _overlayAttached.value = attached
                 _overlayError.value = errorReason
@@ -113,8 +114,8 @@ class DinoAccessibilityService : AccessibilityService(), GameController {
 
         overlayObserverJob = scope.launch {
             combine(
-                app.coordinator.settings,
-                app.coordinator.snapshot,
+                host.sessionController.settings,
+                host.sessionController.snapshot,
                 _isChromeForeground,
             ) { settings, snapshot, chromeForeground ->
                 Triple(settings.floatingShortcutsEnabled, snapshot, chromeForeground)

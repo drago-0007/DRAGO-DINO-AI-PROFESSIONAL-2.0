@@ -1,9 +1,9 @@
 package com.example.data
 
-import com.example.domain.ControlMode
-import com.example.domain.SessionOutcome
-import com.example.domain.SessionRecord
-import com.example.domain.SessionRepository
+import com.example.core.ControlMode
+import com.example.core.SessionOutcome
+import com.example.core.SessionRecord
+import com.example.core.SessionRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch

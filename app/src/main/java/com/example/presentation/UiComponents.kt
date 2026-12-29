@@ -40,9 +40,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.domain.AppError
-import com.example.domain.EngineState
-import com.example.domain.ErrorCode
+import com.example.core.AppError
+import com.example.core.EngineState
+import com.example.core.ErrorCode
 import com.example.ui.theme.LocalDragoSemanticColors
 import com.example.ui.theme.LocalDragoSpacing
 

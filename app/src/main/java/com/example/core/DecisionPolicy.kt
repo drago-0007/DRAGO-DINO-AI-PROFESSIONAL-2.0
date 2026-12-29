@@ -1,4 +1,4 @@
-package com.example.domain
+package com.example.core
 
 import kotlin.math.roundToInt
 

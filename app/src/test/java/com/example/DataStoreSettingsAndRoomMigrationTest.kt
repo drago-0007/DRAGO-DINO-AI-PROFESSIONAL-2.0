@@ -10,7 +10,9 @@ import com.example.data.DataStoreSettingsRepository
 import com.example.data.RoomSessionRepository
 import com.example.data.SessionDatabase
 import com.example.data.SessionEntity
-import com.example.domain.SessionOutcome
+import com.example.core.ControlMode
+import com.example.core.SessionOutcome
+import com.example.core.SessionRecord
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
@@ -150,12 +152,12 @@ class DataStoreSettingsAndRoomMigrationTest {
             val repo = RoomSessionRepository(db.sessionDao())
             // recordSession must sanitize NaN before SQLite insert (SQLite converts NaN -> NULL).
             val nanSave = repo.recordSession(
-                com.example.domain.SessionRecord(
+                SessionRecord(
                     startedAtEpochMs = 1700000200000L,
                     endedAtEpochMs = 1700000210000L,
                     durationMs = 10_000L,
                     outcome = SessionOutcome.STOPPED_BY_USER,
-                    controlMode = com.example.domain.ControlMode.MANUAL_ASSIST,
+                    controlMode = ControlMode.MANUAL_ASSIST,
                     verifiedScore = null,
                     averageConfidence = Float.NaN,
                     framesAnalyzed = 5,

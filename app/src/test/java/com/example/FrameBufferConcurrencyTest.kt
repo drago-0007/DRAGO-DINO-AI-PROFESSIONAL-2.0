@@ -1,6 +1,6 @@
 package com.example
 
-import com.example.vision.GrayscaleFrame
+import com.example.core.GrayscaleFrame
 import com.example.vision.RgbaToGrayscaleConverter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
