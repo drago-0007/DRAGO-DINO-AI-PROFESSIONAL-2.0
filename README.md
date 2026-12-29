@@ -28,5 +28,5 @@ gradlew.bat :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest --co
 - [Architecture](docs/ARCHITECTURE.md) — Layer layout, leased buffer pool, coordinator, and persistence.
 - [Build Guide](docs/BUILD_GUIDE.md) — Linux, Windows, and GitHub Actions workflow usage.
 - [Testing & Device Checklist](docs/TESTING.md) — Automated suites and Infinix X6857B manual checklist.
-- [Security & Privacy](docs/SECURITY_AND_PRIVACY.md) — Offline posture, signing hygiene, and `metadata.json` note.
-- Historical phase audit reports are preserved under `docs/archive/`.
+- [Security & Privacy](docs/SECURITY_AND_PRIVACY.md) — Offline posture, signing hygiene, Play Protect root cause, and `metadata.json` note.
+- [Historical Archive Index](docs/archive/README.md) — 17 preserved phase/stage audit records (not current status).

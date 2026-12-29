@@ -8,6 +8,16 @@ on:
         type: boolean
         required: true
         default: false
+      create_draft_release:
+        description: "Create a DRAFT GitHub Release with direct APK/SHA-256 assets (never auto-publishes)"
+        type: boolean
+        required: false
+        default: false
+      release_tag:
+        description: "Tag for draft release (e.g. v2.0.0; required only if create_draft_release=true)"
+        type: string
+        required: false
+        default: ''
   push:
     tags:
       - 'v*'
@@ -32,6 +42,13 @@ jobs:
     name: Build & Verify Signed Release APK
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      enabled: ${{ steps.guard.outputs.enabled }}
+      verified: ${{ steps.verify_release.outcome }}
+      artifact_name: drago-dino-ai-release-apk-${{ steps.meta.outputs.artifact_suffix }}
+      version_name: ${{ steps.verify_release.outputs.version_name }}
+      version_code: ${{ steps.verify_release.outputs.version_code }}
+      apk_sha256: ${{ steps.verify_release.outputs.apk_sha256 }}
 
     steps:
       - name: Checkout repository
@@ -246,6 +263,12 @@ jobs:
           EOF
 
           {
+            echo "version_name=$VERSION_NAME"
+            echo "version_code=$VERSION_CODE"
+            echo "apk_sha256=$SHA256"
+          } >> "$GITHUB_OUTPUT"
+
+          {
             echo "### Signed Release APK Verified"
             echo "- **Ref:** \`$GITHUB_REF\` | **Commit:** \`$GITHUB_SHA\`"
             echo "- **Package:** \`$ACTUAL_PKG\` v\`$VERSION_NAME\` (\`$VERSION_CODE\`, targetSdk \`$TARGET_SDK\`)"
@@ -269,3 +292,101 @@ jobs:
         if: always()
         shell: bash
         run: rm -f "$RUNNER_TEMP/my-upload-key.jks" "$GITHUB_WORKSPACE/my-upload-key.jks"
+
+  create-draft-release:
+    name: Create Draft GitHub Release (Manual Approval Required)
+    needs: release-cd
+    if: >-
+      needs.release-cd.outputs.enabled == 'true' &&
+      needs.release-cd.outputs.verified == 'success' &&
+      (github.event_name == 'push' || inputs.create_draft_release == true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download verified signed Release APK artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ needs.release-cd.outputs.artifact_name }}
+          path: release-assets
+
+      - name: Verify asset SHA-256 before attaching to Draft Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_FILE="$(find release-assets -name 'app-release.apk' -type f | head -n1)"
+          SHA_FILE="$(find release-assets -name 'app-release.apk.sha256' -type f | head -n1)"
+          if [ -z "$APK_FILE" ] || [ -z "$SHA_FILE" ]; then
+            echo "::error::Missing app-release.apk or app-release.apk.sha256 in downloaded artifact."
+            exit 1
+          fi
+          (cd "$(dirname "$APK_FILE")" && sha256sum -c "$(basename "$SHA_FILE")")
+          echo "Verified artifact bytes match SHA-256 checksum."
+
+      - name: Create Draft GitHub Release with direct APK assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          REF_NAME: ${{ github.ref_name }}
+          VERSION_NAME: ${{ needs.release-cd.outputs.version_name }}
+          VERSION_CODE: ${{ needs.release-cd.outputs.version_code }}
+          APK_SHA256: ${{ needs.release-cd.outputs.apk_sha256 }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$REF_NAME"
+          else
+            TAG="$INPUT_TAG"
+          fi
+          if [ -z "$TAG" ]; then
+            echo "::error::release_tag must be provided when create_draft_release=true on workflow_dispatch."
+            exit 1
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9]+)*$ ]]; then
+            echo "::error::Invalid release tag format '$TAG'. Expected e.g. v2.0.0."
+            exit 1
+          fi
+
+          APK_FILE="$(find release-assets -name 'app-release.apk' -type f | head -n1)"
+          SHA_FILE="$(find release-assets -name 'app-release.apk.sha256' -type f | head -n1)"
+          META_FILE="$(find release-assets -name 'release-metadata.json' -type f | head -n1)"
+          SIGN_FILE="$(find release-assets -name 'apksigner-release.txt' -type f | head -n1)"
+
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          cat > "$NOTES_FILE" <<EOF
+          ## DRAGO DINO AI PROFESSIONAL 2.0 — Signed Release ($TAG)
+
+          - **Package:** \`com.drago.dinoai\`
+          - **Version:** \`$VERSION_NAME\` (versionCode \`$VERSION_CODE\`)
+          - **SHA-256 (\`app-release.apk\`):** \`$APK_SHA256\`
+
+          > **Draft release:** Review signature, checksum, and physical-device test results (Infinix X6857B / Android 16) before clicking **Publish release**.
+          > Direct release assets download as raw \`.apk\` files without requiring GitHub login or unzipping.
+          EOF
+
+          ASSETS=("$APK_FILE" "$SHA_FILE")
+          [ -n "$META_FILE" ] && ASSETS+=("$META_FILE")
+          [ -n "$SIGN_FILE" ] && ASSETS+=("$SIGN_FILE")
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::Release '$TAG' already exists. Refusing to overwrite an existing release."
+            exit 1
+          fi
+
+          gh release create "$TAG" "${ASSETS[@]}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --title "DRAGO DINO AI $TAG" \
+            --notes-file "$NOTES_FILE" \
+            --target "$GITHUB_SHA"
+
+          echo "Created DRAFT release '$TAG'. Nothing was publicly published."
+          {
+            echo "### Draft GitHub Release Created"
+            echo "- **Tag:** \`$TAG\` (DRAFT — manual approval required to publish)"
+            echo "- **Direct APK SHA-256:** \`$APK_SHA256\`"
+          } >> "$GITHUB_STEP_SUMMARY"
