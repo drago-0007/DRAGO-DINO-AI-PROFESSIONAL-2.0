@@ -267,11 +267,17 @@ def analyze_project(root: Path) -> tuple[str, int]:
                 sname = svc.get(f"{ANDROID_NS}name", "")
                 services.append(sname)
                 exported = svc.get(f"{ANDROID_NS}exported", "")
+                perm = svc.get(f"{ANDROID_NS}permission", "")
                 fgs = svc.get(f"{ANDROID_NS}foregroundServiceType", "")
                 fqcn = (namespace + sname if sname.startswith(".") else sname).replace(".", "/") + ".kt"
                 if namespace != "UNKNOWN" and not (root / "app" / "src" / "main" / "java" / fqcn).is_file():
                     errors.append(f"Manifest service missing source file: {sname}")
-                if exported == "true":
+                if "AccessibilityService" in sname:
+                    if exported != "true":
+                        errors.append(f"{sname} must declare android:exported='true' for Android 12-16 discovery")
+                    if perm != "android.permission.BIND_ACCESSIBILITY_SERVICE":
+                        errors.append(f"{sname} must declare android:permission='android.permission.BIND_ACCESSIBILITY_SERVICE'")
+                elif exported == "true":
                     warnings.append(f"Service {sname} is exported=true")
                 if "CaptureService" in sname and fgs != "mediaProjection":
                     errors.append(f"{sname} must declare foregroundServiceType='mediaProjection'")

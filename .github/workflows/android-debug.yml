@@ -426,8 +426,20 @@ jobs:
             exit 1
           fi
 
+          MANIFEST_XML="$("$AAPT2" dump xmltree "$APK_PATH" --file AndroidManifest.xml)"
+          if ! printf '%s\n' "$MANIFEST_XML" | grep -A 4 "DinoAccessibilityService" | grep -q "BIND_ACCESSIBILITY_SERVICE"; then
+            echo "::error::Security violation: DinoAccessibilityService missing BIND_ACCESSIBILITY_SERVICE!"
+            exit 1
+          fi
+          if ! printf '%s\n' "$MANIFEST_XML" | grep -A 4 "DinoAccessibilityService" | grep -q "android:exported.*=true"; then
+            echo "::error::Android 12-16 compatibility defect: DinoAccessibilityService must have android:exported=true!"
+            exit 1
+          fi
+
           echo "=== Signature Verification ==="
-          "$APKSIGNER" verify --verbose "$APK_PATH" | tee ci-artifacts/apksigner-debug.txt
+          "$APKSIGNER" verify --verbose --print-certs "$APK_PATH" | tee ci-artifacts/apksigner-debug.txt
+          CERT_SHA256="$(grep -m1 'certificate SHA-256 digest:' ci-artifacts/apksigner-debug.txt | awk '{print $NF}')"
+          echo "Signing certificate SHA-256: ${CERT_SHA256:-unknown}"
 
           SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
           SIZE_BYTES="$(stat -c%s "$APK_PATH")"

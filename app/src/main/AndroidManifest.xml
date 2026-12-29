@@ -54,7 +54,7 @@
         <!-- Optional user-enabled AccessibilityService strictly for Chrome detection and tap/duck gestures -->
         <service
             android:name=".platform.DinoAccessibilityService"
-            android:exported="false"
+            android:exported="true"
             android:label="@string/accessibility_service_label"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
